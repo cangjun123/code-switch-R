@@ -629,6 +629,19 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 		}
 		trace.setBodyBytes(int64(len(bodyBytes)))
 		trace.mark("body_read_done")
+		if len(bodyBytes) >= 300*1024 && (kind == ProviderKindCodex || kind == ProviderKindClaude) {
+			if slimmed, slimStats := slimRequestInlineImages(bodyBytes); slimStats.CompressedCount > 0 {
+				fmt.Printf("[Payload Slim] kind=%s images=%d/%d raw_kb=%.1f -> slim_kb=%.1f (saved %.1f%%, cache_hits=%d)\n",
+					kind, slimStats.CompressedCount, slimStats.TotalFound,
+					float64(len(bodyBytes))/1024, float64(len(slimmed))/1024,
+					(1-float64(len(slimmed))/float64(len(bodyBytes)))*100,
+					slimStats.CacheHits,
+				)
+				bodyBytes = slimmed
+				c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+				trace.setBodyBytes(int64(len(bodyBytes)))
+			}
+		}
 
 		isStream := gjson.GetBytes(bodyBytes, "stream").Bool()
 		if kind == ProviderKindCodex && strings.EqualFold(endpoint, "/v1/chat/completions") && isStream {
@@ -1362,6 +1375,9 @@ func (prs *ProviderRelayService) forwardRequest(
 		})
 	}
 	if kind == ProviderKindCodex {
+		if isCLIProxyAPIProvider(provider, targetURL) {
+			requestCtx = withUpstreamRequestGzip(requestCtx)
+		}
 		// Codex /responses and /v1/chat/completions can both return a
 		// capacity failure in a successful (HTTP 200) SSE/JSON envelope.
 		// Inspect both routes before handing the body to the client so the
@@ -1664,28 +1680,63 @@ func (prs *ProviderRelayService) postCodexResponsesRequest(
 	tracker := codexQuotaTrackerFromContext(ctx)
 	attemptID := newRelayAttemptID()
 	trace := codexTraceFromContext(ctx)
+	wireBody := body
+	gzippedWire := false
+	if upstreamRequestGzipEnabled(ctx) && !hasHeaderCaseInsensitive(headers, "Content-Encoding") {
+		if gz, ok := maybeGzipUpstreamBody(body); ok {
+			wireBody = gz
+			gzippedWire = true
+		}
+	}
+	buildReq := func(rCtx context.Context, payload []byte, isGz bool) (*http.Request, error) {
+		r, rErr := http.NewRequestWithContext(rCtx, http.MethodPost, targetURL, bytes.NewReader(payload))
+		if rErr != nil {
+			return nil, rErr
+		}
+		qVals := r.URL.Query()
+		for key, value := range query {
+			qVals.Add(key, value)
+		}
+		r.URL.RawQuery = qVals.Encode()
+		for key, value := range headers {
+			if strings.EqualFold(key, "content-length") || strings.EqualFold(key, "transfer-encoding") {
+				continue
+			}
+			r.Header.Set(key, value)
+		}
+		if isGz {
+			r.Header.Set("Content-Encoding", "gzip")
+		}
+		return r, nil
+	}
 	reqCtx := withCodexTraceHTTPTracing(ctx, trace, attemptID)
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, targetURL, bytes.NewReader(body))
+	req, err := buildReq(reqCtx, wireBody, gzippedWire)
 	if err != nil {
 		if tracker != nil {
 			tracker.settle(attemptID, nil)
 		}
 		return nil, err
 	}
-	queryValues := req.URL.Query()
-	for key, value := range query {
-		queryValues.Add(key, value)
-	}
-	req.URL.RawQuery = queryValues.Encode()
-	for key, value := range headers {
-		if strings.EqualFold(key, "content-length") || strings.EqualFold(key, "transfer-encoding") {
-			continue
-		}
-		req.Header.Set(key, value)
-	}
 
 	startedAt := time.Now()
 	rawResponse, err := prs.httpClient.Do(req)
+	if gzippedWire && err == nil && rawResponse != nil && rawResponse.StatusCode == http.StatusUnsupportedMediaType {
+		if rawResponse.Body != nil {
+			_ = rawResponse.Body.Close()
+		}
+		if fallbackReq, fbErr := buildReq(reqCtx, body, false); fbErr == nil {
+			gzippedWire = false
+			wireBody = body
+			startedAt = time.Now()
+			rawResponse, err = prs.httpClient.Do(fallbackReq)
+		}
+	}
+	if gzippedWire {
+		fmt.Printf("[Payload Gzip] provider=%s body_kb=%.1f -> wire_kb=%.1f (saved %.1f%%)\n",
+			providerName, float64(len(body))/1024, float64(len(wireBody))/1024,
+			(1-float64(len(wireBody))/float64(len(body)))*100,
+		)
+	}
 	status := 0
 	if rawResponse != nil {
 		status = rawResponse.StatusCode
