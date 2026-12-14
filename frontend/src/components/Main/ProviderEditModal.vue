@@ -45,6 +45,10 @@ export interface ProviderFormState {
   availabilityMonitorEnabled?: boolean
   connectivityAutoBlacklist?: boolean
   neverBlacklist?: boolean
+  maxConcurrencyText?: string
+  concurrencyOverflow?: string
+  concurrencyWaitSecondsText?: string
+  concurrencyGroup?: string
   [key: string]: any
 }
 
@@ -93,6 +97,35 @@ const iconSvg = (name: string) => {
 
 const modalTitle = computed(() =>
   props.editingId ? t('components.main.form.editTitle') : t('components.main.form.createTitle')
+)
+
+const activeMaxConcurrency = computed(() => {
+  const n = Number((props.form.maxConcurrencyText ?? '').trim())
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0
+})
+
+const concurrencyOverflowOptions = computed<OptionItem[]>(() => [
+  {
+    value: 'wait',
+    label: t('components.main.form.concurrencyOverflow.wait'),
+    desc: t('components.main.form.concurrencyOverflow.waitDesc'),
+  },
+  {
+    value: 'wait_failover',
+    label: t('components.main.form.concurrencyOverflow.waitFailover'),
+    desc: t('components.main.form.concurrencyOverflow.waitFailoverDesc'),
+  },
+  {
+    value: 'failover',
+    label: t('components.main.form.concurrencyOverflow.failover'),
+    desc: t('components.main.form.concurrencyOverflow.failoverDesc'),
+  },
+])
+
+const waitTimeoutPlaceholder = computed(() =>
+  props.form.concurrencyOverflow === 'wait_failover'
+    ? t('components.main.form.placeholders.concurrencyWaitFailoverSeconds')
+    : t('components.main.form.placeholders.concurrencyWaitSeconds')
 )
 </script>
 
@@ -522,6 +555,80 @@ const modalTitle = computed(() =>
           <span class="field-hint">{{ t('components.main.form.hints.level') }}</span>
         </div>
 
+        <!-- 渠道并发限制 -->
+        <div class="concurrency-config-box" :class="{ dark: resolvedTheme === 'dark' }">
+          <label class="form-field">
+            <span class="label-row">
+              {{ t('components.main.form.labels.maxConcurrency') }}
+              <span v-if="errors.maxConcurrency" class="field-error">{{ errors.maxConcurrency }}</span>
+            </span>
+            <BaseInput
+              v-model="form.maxConcurrencyText"
+              type="number"
+              :placeholder="t('components.main.form.placeholders.maxConcurrency')"
+            />
+            <span class="field-hint">{{ t('components.main.form.hints.maxConcurrency') }}</span>
+          </label>
+
+          <div v-if="activeMaxConcurrency > 0" class="concurrency-subfields">
+            <div class="form-field">
+              <span>{{ t('components.main.form.labels.concurrencyOverflow') }}</span>
+              <Listbox v-model="form.concurrencyOverflow" v-slot="{ open: overflowOpen }" class="w-full">
+                <div class="level-select">
+                  <ListboxButton class="level-select-button">
+                    <span class="level-label">
+                      {{
+                        concurrencyOverflowOptions.find((item) => item.value === (form.concurrencyOverflow || 'wait'))?.label ||
+                        concurrencyOverflowOptions[0].label
+                      }}
+                    </span>
+                    <svg viewBox="0 0 20 20" aria-hidden="true">
+                      <path d="M6 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
+                    </svg>
+                  </ListboxButton>
+                  <ListboxOptions
+                    v-if="overflowOpen"
+                    :class="['level-select-options', { dark: resolvedTheme === 'dark' }]"
+                  >
+                    <ListboxOption
+                      v-for="option in concurrencyOverflowOptions"
+                      :key="option.value"
+                      :value="option.value"
+                      v-slot="{ active, selected }"
+                    >
+                      <div :class="['level-option', { active, selected }]">
+                        <span class="level-name">{{ option.label }}</span>
+                        <span class="level-desc">{{ option.desc }}</span>
+                      </div>
+                    </ListboxOption>
+                  </ListboxOptions>
+                </div>
+              </Listbox>
+              <span class="field-hint">{{ t('components.main.form.hints.concurrencyOverflow') }}</span>
+            </div>
+
+            <label v-if="(form.concurrencyOverflow || 'wait') !== 'failover'" class="form-field">
+              <span>{{ t('components.main.form.labels.concurrencyWaitSeconds') }}</span>
+              <BaseInput
+                v-model="form.concurrencyWaitSecondsText"
+                type="number"
+                :placeholder="waitTimeoutPlaceholder"
+              />
+              <span class="field-hint">{{ t('components.main.form.hints.concurrencyWaitSeconds') }}</span>
+            </label>
+
+            <label class="form-field">
+              <span>{{ t('components.main.form.labels.concurrencyGroup') }}</span>
+              <BaseInput
+                v-model="form.concurrencyGroup"
+                type="text"
+                :placeholder="t('components.main.form.placeholders.concurrencyGroup')"
+              />
+              <span class="field-hint">{{ t('components.main.form.hints.concurrencyGroup') }}</span>
+            </label>
+          </div>
+        </div>
+
         <!-- 模型白名单与映射 -->
         <div class="form-field">
           <ModelWhitelistEditor v-model="form.supportedModels" />
@@ -715,5 +822,26 @@ const modalTitle = computed(() =>
   min-width: 32px;
   font-size: 0.85rem;
   color: var(--mac-text-secondary);
+}
+.concurrency-config-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--mac-border);
+  background: rgba(148, 163, 184, 0.05);
+}
+
+.concurrency-config-box.dark {
+  background: rgba(15, 23, 42, 0.35);
+}
+
+.concurrency-subfields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--mac-border);
 }
 </style>

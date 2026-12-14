@@ -142,6 +142,16 @@ type Provider struct {
 	// 用于兜底账号：保证拉黑模式全挂时仍有一个可用出口。
 	NeverBlacklist bool `json:"neverBlacklist,omitempty"`
 
+	// ========== 渠道并发限制字段 ==========
+	// 最大并发请求数（<= 0 表示不限制）
+	MaxConcurrency int `json:"maxConcurrency,omitempty"`
+	// 达到最大并发时的策略：wait（纯排队等待，超时报 429） / wait_failover（排队超时后切其他渠道） / failover（立即切其他渠道）
+	ConcurrencyOverflow string `json:"concurrencyOverflow,omitempty"`
+	// 排队等待超时时间（秒）；<= 0 时使用对应策略默认值（wait=60s，wait_failover=15s）
+	ConcurrencyWaitSeconds int `json:"concurrencyWaitSeconds,omitempty"`
+	// 可选的共享并发组名：非空时跨平台/跨渠道同名组共用同一个并发池
+	ConcurrencyGroup string `json:"concurrencyGroup,omitempty"`
+
 	// ========== 旧字段（已废弃，仅用于读取迁移） ==========
 	// 这些字段在保存时不再写入，但读取时会自动迁移到新字段
 
@@ -745,6 +755,10 @@ func (ps *ProviderService) DuplicateProvider(kind string, sourceID int64) (*Prov
 		AvailabilityMonitorEnabled: source.AvailabilityMonitorEnabled,
 		ConnectivityAutoBlacklist:  false, // 副本默认关闭自动拉黑
 		NeverBlacklist:             false, // 副本默认关闭永不拉黑
+		MaxConcurrency:             source.MaxConcurrency,
+		ConcurrencyOverflow:        source.ConcurrencyOverflow,
+		ConcurrencyWaitSeconds:     source.ConcurrencyWaitSeconds,
+		ConcurrencyGroup:           source.ConcurrencyGroup,
 	}
 
 	if source.UpstreamInfo != nil {

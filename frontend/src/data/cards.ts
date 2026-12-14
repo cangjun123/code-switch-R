@@ -50,6 +50,11 @@ export type AutomationCard = {
   connectivityAutoBlacklist?: boolean
   // 永不拉黑：开启后该供应商不会被自动拉黑（失败不计入，已有拉黑记录也视作未拉黑）
   neverBlacklist?: boolean
+  // === 渠道并发限制配置 ===
+  maxConcurrency?: number
+  concurrencyOverflow?: string
+  concurrencyWaitSeconds?: number
+  concurrencyGroup?: string
   // 可用性高级配置：测试模型、端点和超时
   availabilityConfig?: {
     testModel?: string      // 测试用模型

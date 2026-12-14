@@ -101,6 +101,8 @@ func (prs *ProviderRelayService) openAIImagesProxyHandler(endpoint string) gin.H
 		var lastErr error
 		var lastProvider string
 		var lastKind string
+		var lastConcurrencyErr *ProviderConcurrencyError
+		nonConcurrencyAttempts := 0
 		totalAttempts := 0
 
 		for candidateIndex, candidate := range candidates {
@@ -149,7 +151,7 @@ func (prs *ProviderRelayService) openAIImagesProxyHandler(endpoint string) gin.H
 
 			effectiveEndpoint := resolveOpenAIImageEndpoint(candidate.provider, endpoint)
 			start := time.Now()
-			ok, err := prs.forwardOpenAIImageRequest(c, candidate.kind, candidate.provider, effectiveEndpoint, query, currentHeaders, currentBody, effectiveModel, streamRequested, candidate.provider.ImageAsyncMode)
+			ok, err := prs.forwardOpenAIImageRequestWithConcurrency(c, candidate.kind, candidate.provider, effectiveEndpoint, query, currentHeaders, currentBody, effectiveModel, streamRequested, candidate.provider.ImageAsyncMode)
 			duration := time.Since(start)
 			if ok {
 				if prs.blacklistService != nil {
@@ -163,6 +165,19 @@ func (prs *ProviderRelayService) openAIImagesProxyHandler(endpoint string) gin.H
 				return
 			}
 
+			if cerr, abort := isProviderConcurrencyAbort(err); abort {
+				fmt.Printf("[Images][Concurrency] 🛑 Provider %s/%s 排队超时 (%.2fs, 上限=%d)，按 wait 策略直接返回 429\n",
+					candidate.kind, candidate.provider.Name, cerr.Waited.Seconds(), cerr.Limit)
+				writeProviderConcurrencyExceeded(c, candidate.kind, cerr)
+				return
+			}
+			if cerr, failover := isProviderConcurrencyFailover(err); failover {
+				fmt.Printf("[Images][Concurrency] ⏭️ Provider %s/%s 已达最大并发 (%d, 策略=%s)，跳过并切换其他渠道（不计失败）\n",
+					candidate.kind, candidate.provider.Name, cerr.Limit, cerr.Overflow)
+				lastConcurrencyErr = cerr
+				continue
+			}
+			nonConcurrencyAttempts++
 			lastErr = err
 			if errors.Is(err, errClientAbort) {
 				fmt.Printf("[Images] 客户端中断，停止重试: %s/%s\n", candidate.kind, candidate.provider.Name)
@@ -195,6 +210,10 @@ func (prs *ProviderRelayService) openAIImagesProxyHandler(endpoint string) gin.H
 			}
 		}
 
+		if nonConcurrencyAttempts == 0 && lastConcurrencyErr != nil {
+			writeProviderConcurrencyExceeded(c, lastKind, lastConcurrencyErr)
+			return
+		}
 		// 最后一个错误是请求本身的问题时原样返回上游状态码和错误体，客户端能看到真实原因（如内容审核）
 		var statusErr *upstreamStatusError
 		if errors.As(lastErr, &statusErr) && statusErr.isClientRequestError() && statusErr.Body != "" {

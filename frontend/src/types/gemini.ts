@@ -14,6 +14,10 @@ export interface GeminiProvider {
   category?: string // official, third_party, custom
   partnerPromotionKey?: string
   enabled: boolean
+  maxConcurrency?: number
+  concurrencyOverflow?: string
+  concurrencyWaitSeconds?: number
+  concurrencyGroup?: string
   envConfig?: Record<string, string | undefined>
   settingsConfig?: Record<string, any>
 }

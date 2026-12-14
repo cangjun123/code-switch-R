@@ -66,6 +66,24 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 
+const concurrencyBadgeTooltip = computed(() => {
+  const limit = props.card.maxConcurrency || 0
+  if (limit <= 0) return ''
+  const mode = props.card.concurrencyOverflow || 'wait'
+  const waitSec = props.card.concurrencyWaitSeconds && props.card.concurrencyWaitSeconds > 0
+    ? props.card.concurrencyWaitSeconds
+    : (mode === 'wait_failover' ? 15 : 60)
+  let strategyText = t('components.main.concurrency.waitTooltip', { seconds: waitSec })
+  if (mode === 'wait_failover') {
+    strategyText = t('components.main.concurrency.waitFailoverTooltip', { seconds: waitSec })
+  } else if (mode === 'failover') {
+    strategyText = t('components.main.concurrency.failoverTooltip')
+  }
+  const group = (props.card.concurrencyGroup || '').trim()
+  const groupSuffix = group ? ` · ${t('components.main.concurrency.groupSuffix', { group })}` : ''
+  return `${t('components.main.concurrency.limitPrefix', { limit })} · ${strategyText}${groupSuffix}`
+})
+
 const iconSvg = (name: string) => {
   if (!name) return ''
   return lobeIcons[name.toLowerCase()] ?? ''
@@ -177,6 +195,16 @@ const showBlBadge = computed(() => {
             :title="t('components.main.blacklist.neverBlacklistHint')"
           >
             🛡️
+          </span>
+
+          <!-- 并发上限徽章 -->
+          <span
+            v-if="card.maxConcurrency && card.maxConcurrency > 0"
+            class="concurrency-limit-badge"
+            :class="{ dark: resolvedTheme === 'dark' }"
+            :title="concurrencyBadgeTooltip"
+          >
+            {{ t('components.main.concurrency.badge', { limit: card.maxConcurrency }) }}
           </span>
 
           <!-- 官网链接 -->
@@ -508,6 +536,27 @@ const showBlBadge = computed(() => {
 
 .never-blacklist-badge.dark {
   background: rgba(59, 130, 246, 0.22);
+}
+
+.concurrency-limit-badge {
+  margin-left: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  background: rgba(99, 102, 241, 0.12);
+  color: rgb(79, 70, 229);
+  white-space: nowrap;
+}
+
+.concurrency-limit-badge.dark {
+  background: rgba(99, 102, 241, 0.24);
+  color: rgb(165, 180, 252);
 }
 
 .level-badge.level-1 {
