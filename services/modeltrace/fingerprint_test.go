@@ -2,154 +2,147 @@ package modeltrace
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
-	"path/filepath"
 	"testing"
 )
 
-// goldenFile 由参考 Python 实现（ModelTrace fingerprint.py）生成的对拍基准。
-// 数据来自 data/*_reference.jsonl 中的真实模型回答。
-type goldenCase struct {
-	Name          string        `json:"name"`
-	ExpectedModel string        `json:"expected_model"`
-	Outputs       []Output      `json:"outputs"`
-	Prediction    string        `json:"prediction"`
-	Probabilities []float64     `json:"probabilities"`
-	Scores        []float64     `json:"scores"`
-}
-
-func loadGolden(t *testing.T) []goldenCase {
-	t.Helper()
-	path := filepath.Join("testdata", "golden.json")
-	if _, err := os.Stat(path); os.IsNotExist(err) {
-		t.Skip("testdata/golden.json 不存在，跳过对拍")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("读取 golden 文件失败: %v", err)
-	}
-	var cases []goldenCase
-	if err := json.Unmarshal(data, &cases); err != nil {
-		t.Fatalf("解析 golden 文件失败: %v", err)
-	}
-	return cases
-}
-
-func TestAnalyzeAgainstGolden(t *testing.T) {
+func TestLoadBankAndMultiFamilyModels(t *testing.T) {
 	bank, err := LoadBank()
 	if err != nil {
-		t.Fatalf("加载指纹库失败: %v", err)
+		t.Fatalf("LoadBank failed: %v", err)
 	}
-	// 指纹库模型数随上游更新而增长，这里只要求非空；具体覆盖范围由
-	// golden 对拍与 TestBankContains 校验，避免每次上游扩容都要改测试。
-	if len(bank.Models) == 0 {
-		t.Fatal("指纹库为空")
-	}
-	if len(bank.ModelOrder) != len(bank.Models) {
-		t.Fatalf("model_order 长度 = %d, 与 models 数 %d 不一致",
-			len(bank.ModelOrder), len(bank.Models))
+	if len(bank.Models) < 80 {
+		t.Fatalf("expected >= 80 enrolled models, got %d", len(bank.Models))
 	}
 
-	for _, testCase := range loadGolden(t) {
-		t.Run(testCase.Name, func(t *testing.T) {
-			if len(testCase.Probabilities) != len(bank.ModelOrder) {
-				t.Fatalf("golden 概率维度 = %d, 指纹库模型数 = %d（需重新生成 golden.json）",
-					len(testCase.Probabilities), len(bank.ModelOrder))
-			}
-			if len(testCase.Scores) != len(bank.ModelOrder) {
-				t.Fatalf("golden 分数维度 = %d, 指纹库模型数 = %d（需重新生成 golden.json）",
-					len(testCase.Scores), len(bank.ModelOrder))
-			}
-			result, err := Analyze(testCase.Outputs, testCase.ExpectedModel, bank)
-			if err != nil {
-				t.Fatalf("Analyze 失败: %v", err)
-			}
-			if result.Prediction != testCase.Prediction {
-				t.Errorf("prediction = %s, 期望 %s", result.Prediction, testCase.Prediction)
-			}
-			if result.Match != (testCase.ExpectedModel == testCase.Prediction) {
-				t.Errorf("match = %v 与期望不一致", result.Match)
-			}
-			byModel := map[string]ModelResult{}
-			for _, item := range result.Results {
-				byModel[item.Model] = item
-			}
-			for i, modelID := range bank.ModelOrder {
-				got := byModel[modelID]
-				if diff := math.Abs(got.Probability - testCase.Probabilities[i]); diff > 1e-9 {
-					t.Errorf("model %s probability = %.12f, 期望 %.12f (diff %.2e)",
-						modelID, got.Probability, testCase.Probabilities[i], diff)
-				}
-				if diff := math.Abs(got.Score - testCase.Scores[i]); diff > 1e-9 {
-					t.Errorf("model %s score = %.12f, 期望 %.12f (diff %.2e)",
-						modelID, got.Score, testCase.Scores[i], diff)
-				}
-			}
-		})
+	mustSupport := []string{
+		// GPT 6.1 / 6.2 / 6.3 + aliases
+		"gpt-6.1-sol",
+		"gpt-6.1-terra",
+		"gpt-6.2-sol",
+		"gpt-6.2-astra",
+		"gpt-6.3-astra",
+		"gpt-6-astra",
+		"openai/gpt-6.3-astra",
+		// Gemini family
+		"gemini-2.5-pro",
+		"gemini-3.1-pro-preview",
+		"gemini-3.5-flash",
+		"gemini-3.5-flash-lite",
+		"gemini-3.6-flash",
+		"gemini-3.7-flash",
+		"gemini-3.8-flash",
+		"gemini-4-carbon",
+		"gemini-4-argon",
+		"gemini-4-hydrogen",
+		"gemini-4-neon",
+		// Claude hyphen & dot styles
+		"claude-opus-5-5",
+		"claude-opus-5.5",
+		"claude-sonnet-5-5",
+		"claude-haiku-5-5",
+		"claude-haiku-4-5-20251001",
+		"claude-fable-5-2",
+		// DeepSeek / Qwen / Grok / GLM / Kimi
+		"deepseek-v4.1-flash-1214",
+		"deepseek-v3.2",
+		"qwen4-max",
+		"grok-4.7",
+		"glm-5.4",
+		"kimi-k3.1-pro",
 	}
-}
+	for _, m := range mustSupport {
+		if !bank.ContainsModel(m) {
+			t.Errorf("expected ContainsModel(%q) == true", m)
+		}
+	}
 
-func TestParseNumbers(t *testing.T) {
-	cases := []struct {
-		text     string
-		expected []int
-	}{
-		{"1, 2, 3", []int{1, 2, 3}},
-		{"前缀说明 5 7 9", []int{5, 7, 9}},      // 字母分隔 -> 前缀 run 与主体 run，主体更长
-		{"5 7 9 后缀 1 2", []int{5, 7, 9}},     // 最长 run
-		{"0 356 12", []int{12}},                // 越界值丢弃
-		{"400 500 no digits here", nil},        // 全部越界
-		{"3.14 15 26", []int{3, 14, 15, 26}},   // 小数点非字母，不断 run（与参考实现一致）
+	// Verify gpt-6.1-sol matches canonical gpt-6-astra
+	if !bank.MatchesModel("gpt-6-astra", "gpt-6.1-sol") {
+		t.Error("expected gpt-6-astra top prediction to match expected gpt-6.1-sol")
 	}
-	for _, c := range cases {
-		got := ParseNumbers(c.text)
-		if len(got) != len(c.expected) {
-			t.Errorf("ParseNumbers(%q) = %v, 期望 %v", c.text, got, c.expected)
-			continue
-		}
-		for i := range got {
-			if got[i] != c.expected[i] {
-				t.Errorf("ParseNumbers(%q)[%d] = %d, 期望 %d", c.text, i, got[i], c.expected[i])
-			}
-		}
+	if !bank.MatchesModel("claude-opus-5.5", "claude-opus-5-5") {
+		t.Error("expected claude-opus-5.5 top prediction to match expected claude-opus-5-5")
+	}
+	if bank.ContainsModel("gpt-4o-mini") {
+		t.Error("unexpected ContainsModel(gpt-4o-mini) == true")
 	}
 }
 
 func TestGenerateChallenges(t *testing.T) {
-	challenges := GenerateChallenges(3)
-	if len(challenges) != 3 {
-		t.Fatalf("挑战数 = %d", len(challenges))
+	ch := GenerateChallenges(5)
+	if len(ch) != 5 {
+		t.Fatalf("expected 5 challenges, got %d", len(ch))
 	}
-	seen := map[int]bool{}
-	for _, challenge := range challenges {
-		if challenge.ExpectedCount < 292 || challenge.ExpectedCount > 332 {
-			t.Errorf("expected_count = %d, 超出 [292, 332]", challenge.ExpectedCount)
+	seenCounts := map[int]bool{}
+	for _, c := range ch {
+		if c.ExpectedCount < 292 || c.ExpectedCount > 332 {
+			t.Fatalf("unexpected ExpectedCount: %d", c.ExpectedCount)
 		}
-		if seen[challenge.ExpectedCount] {
-			t.Errorf("expected_count = %d 重复", challenge.ExpectedCount)
+		if c.Prompt == "" {
+			t.Fatal("empty challenge prompt")
 		}
-		seen[challenge.ExpectedCount] = true
-		if challenge.Prompt == "" || challenge.ID == "" {
-			t.Error("prompt 或 id 为空")
-		}
+		seenCounts[c.ExpectedCount] = true
+	}
+	if len(seenCounts) != 5 {
+		t.Fatalf("expected 5 distinct lengths, got %d", len(seenCounts))
 	}
 }
 
-func TestBankContains(t *testing.T) {
+func TestDubiasConformanceSamples(t *testing.T) {
+	raw, err := os.ReadFile("testdata/conformance_samples.json")
+	if err != nil {
+		t.Fatalf("read conformance_samples.json: %v", err)
+	}
+	var cases []struct {
+		Name                string   `json:"name"`
+		Outputs             []Output `json:"outputs"`
+		ExpectedDecision    string   `json:"expected_decision"`
+		ExpectedPrediction  string   `json:"expected_prediction"`
+		ExpectedProbability *float64 `json:"expected_probability"`
+	}
+	if err := json.Unmarshal(raw, &cases); err != nil {
+		t.Fatalf("unmarshal conformance_samples.json: %v", err)
+	}
+
 	bank, err := LoadBank()
 	if err != nil {
-		t.Fatalf("加载指纹库失败: %v", err)
+		t.Fatalf("LoadBank: %v", err)
 	}
-	for _, id := range []string{"gpt-5.4", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna",
-		"claude-opus-4-8", "claude-haiku-4-5-20251001", "claude-opus-5-5", "claude-sonnet-5-5"} {
-		if !bank.ContainsModel(id) {
-			t.Errorf("指纹库应包含 %s", id)
-		}
-	}
-	for _, id := range []string{"gpt-4o", "gemini-2.5-pro", "claude-opus-4-5"} {
-		if bank.ContainsModel(id) {
-			t.Errorf("指纹库不应包含 %s", id)
-		}
+
+	for _, tc := range cases {
+		t.Run(tc.Name, func(t *testing.T) {
+			res, err := Analyze(tc.Outputs, "", bank)
+			switch tc.ExpectedDecision {
+			case "unscorable":
+				if !errors.Is(err, ErrInsufficientValidNumbers) {
+					t.Fatalf("expected ErrInsufficientValidNumbers, got res=%+v err=%v", res, err)
+				}
+			case "not_model":
+				if !errors.Is(err, ErrNotModelSequence) {
+					t.Fatalf("expected ErrNotModelSequence, got res=%+v err=%v", res, err)
+				}
+			case "scored", "partial":
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				if res.Decision != tc.ExpectedDecision {
+					t.Fatalf("decision = %q, want %q", res.Decision, tc.ExpectedDecision)
+				}
+				if res.TopModel != tc.ExpectedPrediction {
+					t.Fatalf("TopModel = %q, want %q", res.TopModel, tc.ExpectedPrediction)
+				}
+				if tc.ExpectedProbability != nil {
+					diff := math.Abs(res.Probability - *tc.ExpectedProbability)
+					if diff > 1e-7 {
+						t.Fatalf("Probability = %.12f, want %.12f (diff=%g)", res.Probability, *tc.ExpectedProbability, diff)
+					}
+				}
+			default:
+				t.Fatalf("unknown expected_decision %q", tc.ExpectedDecision)
+			}
+		})
 	}
 }

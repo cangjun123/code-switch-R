@@ -2258,6 +2258,7 @@ const showModelTraceButton = computed(
   () =>
     activeTab.value === 'claude' ||
     activeTab.value === 'codex' ||
+    activeTab.value === 'gemini' ||
     (activeTab.value === 'others' && !!selectedToolId.value),
 )
 
