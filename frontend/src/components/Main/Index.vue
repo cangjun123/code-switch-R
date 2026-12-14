@@ -819,6 +819,10 @@ interface GeminiProvider {
   supportedModels?: { [_ in string]?: boolean }
   modelMapping?: { [_ in string]?: string }
   neverBlacklist?: boolean
+  maxConcurrency?: number
+  concurrencyOverflow?: string
+  concurrencyWaitSeconds?: number
+  concurrencyGroup?: string
   numericId?: number // 后端分配的稳定数字 ID（可用性监控/连通性测试按此寻址）
   availabilityMonitorEnabled?: boolean
   connectivityAutoBlacklist?: boolean
@@ -863,6 +867,10 @@ const geminiToCard = (provider: GeminiProvider, index: number): AutomationCard =
   supportedModels: (provider.supportedModels || {}) as Record<string, boolean>,
   modelMapping: (provider.modelMapping || {}) as Record<string, string>,
   neverBlacklist: !!provider.neverBlacklist,
+  maxConcurrency: provider.maxConcurrency || 0,
+  concurrencyOverflow: provider.concurrencyOverflow || '',
+  concurrencyWaitSeconds: provider.concurrencyWaitSeconds || 0,
+  concurrencyGroup: provider.concurrencyGroup || '',
   availabilityMonitorEnabled: !!provider.availabilityMonitorEnabled,
   connectivityAutoBlacklist: !!provider.connectivityAutoBlacklist,
   availabilityConfig: provider.availabilityConfig,
@@ -882,6 +890,10 @@ const cardToGemini = (card: AutomationCard, original: GeminiProvider): GeminiPro
   supportedModels: card.supportedModels || {},
   modelMapping: card.modelMapping || {},
   neverBlacklist: !!card.neverBlacklist,
+  maxConcurrency: card.maxConcurrency || 0,
+  concurrencyOverflow: card.concurrencyOverflow || '',
+  concurrencyWaitSeconds: card.concurrencyWaitSeconds || 0,
+  concurrencyGroup: card.concurrencyGroup || '',
   availabilityMonitorEnabled: !!card.availabilityMonitorEnabled,
   connectivityAutoBlacklist: !!card.connectivityAutoBlacklist,
   availabilityConfig: card.availabilityConfig,
@@ -979,6 +991,10 @@ const persistProviders = async (tabId: ProviderTab): Promise<{ ok: boolean; erro
             supportedModels: card.supportedModels || {},
             modelMapping: card.modelMapping || {},
             neverBlacklist: !!card.neverBlacklist,
+            maxConcurrency: card.maxConcurrency || 0,
+            concurrencyOverflow: card.concurrencyOverflow || '',
+            concurrencyWaitSeconds: card.concurrencyWaitSeconds || 0,
+            concurrencyGroup: card.concurrencyGroup || '',
             availabilityMonitorEnabled: !!card.availabilityMonitorEnabled,
             connectivityAutoBlacklist: !!card.connectivityAutoBlacklist,
             availabilityConfig: card.availabilityConfig,
@@ -1911,6 +1927,10 @@ type VendorForm = {
   availabilityMonitorEnabled?: boolean
   connectivityAutoBlacklist?: boolean
   neverBlacklist?: boolean
+  maxConcurrencyText?: string
+  concurrencyOverflow?: string
+  concurrencyWaitSecondsText?: string
+  concurrencyGroup?: string
   availabilityConfig?: {
     testModel?: string
     testEndpoint?: string
@@ -2021,6 +2041,10 @@ const defaultFormValues = (platform?: string): VendorForm => ({
   availabilityMonitorEnabled: false,
   connectivityAutoBlacklist: false,
   neverBlacklist: false, // 永不拉黑开关
+  maxConcurrencyText: '',
+  concurrencyOverflow: 'wait',
+  concurrencyWaitSecondsText: '',
+  concurrencyGroup: '',
   availabilityConfig: {
     testModel: '',
     testEndpoint: getDefaultEndpoint(platform || 'claude', 'auto', 'auto'),
@@ -2158,6 +2182,11 @@ const openEditModal = (card: AutomationCard) => {
       card.availabilityMonitorEnabled ?? card.connectivityCheck ?? false,
     connectivityAutoBlacklist: card.connectivityAutoBlacklist ?? false,
     neverBlacklist: card.neverBlacklist ?? false,
+    maxConcurrencyText: card.maxConcurrency && card.maxConcurrency > 0 ? String(card.maxConcurrency) : '',
+    concurrencyOverflow: card.concurrencyOverflow || 'wait',
+    concurrencyWaitSecondsText:
+      card.concurrencyWaitSeconds && card.concurrencyWaitSeconds > 0 ? String(card.concurrencyWaitSeconds) : '',
+    concurrencyGroup: card.concurrencyGroup || '',
     availabilityConfig: {
       testModel:
         card.availabilityConfig?.testModel || card.connectivityTestModel || '',
@@ -2313,6 +2342,21 @@ const submitModal = async (): Promise<boolean> => {
     }
   }
 
+  const rawMaxConc = (modalState.form.maxConcurrencyText ?? '').trim()
+  const parsedMaxConcNum = rawMaxConc === '' ? 0 : Math.floor(Number(rawMaxConc))
+  const maxConcurrency = Number.isFinite(parsedMaxConcNum) && parsedMaxConcNum > 0 ? parsedMaxConcNum : 0
+  const rawWaitSec = (modalState.form.concurrencyWaitSecondsText ?? '').trim()
+  const parsedWaitSecNum = rawWaitSec === '' ? 0 : Math.floor(Number(rawWaitSec))
+  const concurrencyWaitSeconds =
+    maxConcurrency > 0 && Number.isFinite(parsedWaitSecNum) && parsedWaitSecNum > 0 ? parsedWaitSecNum : 0
+  const concurrencyOverflow =
+    maxConcurrency > 0
+      ? (['wait', 'wait_failover', 'failover'].includes(modalState.form.concurrencyOverflow || '')
+          ? (modalState.form.concurrencyOverflow as string)
+          : 'wait')
+      : ''
+  const concurrencyGroup = maxConcurrency > 0 ? (modalState.form.concurrencyGroup || '').trim() : ''
+
   if (editingCard.value) {
     // 仅当 level 变化时才重新排序，避免破坏同级拖拽顺序
     const prevLevel = normalizeLevel(editingCard.value.level)
@@ -2345,6 +2389,10 @@ const submitModal = async (): Promise<boolean> => {
       availabilityMonitorEnabled: !!modalState.form.availabilityMonitorEnabled,
       connectivityAutoBlacklist: !!modalState.form.connectivityAutoBlacklist,
       neverBlacklist: !!modalState.form.neverBlacklist,
+      maxConcurrency,
+      concurrencyOverflow,
+      concurrencyWaitSeconds,
+      concurrencyGroup,
       availabilityConfig: {
         testModel: modalState.form.availabilityConfig?.testModel || '',
         testEndpoint:
@@ -2400,6 +2448,10 @@ const submitModal = async (): Promise<boolean> => {
       availabilityMonitorEnabled: !!modalState.form.availabilityMonitorEnabled,
       connectivityAutoBlacklist: !!modalState.form.connectivityAutoBlacklist,
       neverBlacklist: !!modalState.form.neverBlacklist,
+      maxConcurrency,
+      concurrencyOverflow,
+      concurrencyWaitSeconds,
+      concurrencyGroup,
       availabilityConfig: {
         testModel: modalState.form.availabilityConfig?.testModel || '',
         testEndpoint:

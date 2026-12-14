@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/daodao97/xgo/xdb"
@@ -55,6 +56,7 @@ type ProviderRelayService struct {
 	codexSessionRoutes   map[codexSessionKey]codexSessionRouteState
 	codexCompatibilityMu sync.Mutex
 	codexInputNamespace  map[codexProviderCompatibilityKey]time.Time
+	concurrencyLimiter   atomic.Pointer[ProviderConcurrencyLimiter]
 }
 
 // errClientAbort 表示客户端中断连接，不应计入 provider 失败次数
@@ -192,7 +194,7 @@ func NewProviderRelayService(providerService *ProviderService, geminiService *Ge
 	// 【修复】数据库初始化已移至 main.go 的 InitDatabase()
 	// 此处不再调用 xdb.Inits()、ensureRequestLogTable()、ensureBlacklistTables()
 
-	return &ProviderRelayService{
+	svc := &ProviderRelayService{
 		providerService:     providerService,
 		geminiService:       geminiService,
 		codexRelayKeys:      codexRelayKeys,
@@ -212,6 +214,8 @@ func NewProviderRelayService(providerService *ProviderService, geminiService *Ge
 		codexSessionRoutes:   make(map[codexSessionKey]codexSessionRouteState),
 		codexInputNamespace:  make(map[codexProviderCompatibilityKey]time.Time),
 	}
+	svc.concurrencyLimiter.Store(NewProviderConcurrencyLimiter())
+	return svc
 }
 
 func (prs *ProviderRelayService) SetRelayQuotaService(service *RelayQuotaService) {
@@ -828,6 +832,8 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 
 			var lastError error
 			var lastProvider string
+			var lastConcurrencyErr *ProviderConcurrencyError
+			nonConcurrencyAttempts := 0
 			totalAttempts := 0
 
 			// 遍历所有 Level 和 Provider
@@ -880,7 +886,7 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 						startTime := time.Now()
 						trace.markOnce("dispatch")
 						trace.setProvider(provider.Name)
-						ok, err := prs.forwardRequest(c, kind, provider, effectiveEndpoint, query, clientHeaders, currentBodyBytes, isStream, effectiveModel)
+						ok, err := prs.forwardRequestWithConcurrency(c, kind, provider, effectiveEndpoint, query, clientHeaders, currentBodyBytes, isStream, effectiveModel)
 						duration := time.Since(startTime)
 
 						if ok {
@@ -901,11 +907,24 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 							prs.setLastUsedProvider(kind, provider.Name)
 							return
 						}
+						if cerr, abort := isProviderConcurrencyAbort(err); abort {
+							fmt.Printf("[Concurrency] 🛑 Provider %s 排队超时 (%.2fs, 上限=%d)，按 wait 策略直接返回 429\n",
+								provider.Name, cerr.Waited.Seconds(), cerr.Limit)
+							writeProviderConcurrencyExceeded(c, kind, cerr)
+							return
+						}
+						if cerr, failover := isProviderConcurrencyFailover(err); failover {
+							fmt.Printf("[Concurrency] ⏭️ Provider %s 已达最大并发 (%d, 策略=%s)，跳过并切换其他渠道（不计失败）\n",
+								provider.Name, cerr.Limit, cerr.Overflow)
+							lastConcurrencyErr = cerr
+							break
+						}
 						if errors.Is(err, ErrCodexMultiAgentNamespaceConflict) {
 							fmt.Printf("[INFO] Provider %s 与请求的多代理 namespace 定义不兼容，切换到下一个\n", provider.Name)
 							break
 						}
 
+						nonConcurrencyAttempts++
 						// 失败处理
 						lastError = err
 						lastProvider = provider.Name
@@ -959,6 +978,10 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 				}
 			}
 
+			if nonConcurrencyAttempts == 0 && lastConcurrencyErr != nil {
+				writeProviderConcurrencyExceeded(c, kind, lastConcurrencyErr)
+				return
+			}
 			// 所有 Provider 都失败或被拉黑
 			fmt.Printf("[ERROR] 💥 拉黑模式：所有 Provider 都失败或被拉黑（共尝试 %d 次）\n", totalAttempts)
 
@@ -987,6 +1010,8 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 		var lastError error
 		var lastProvider string
 		var lastDuration time.Duration
+		var lastConcurrencyErr *ProviderConcurrencyError
+		nonConcurrencyAttempts := 0
 		totalAttempts := 0
 
 		for _, level := range levels {
@@ -1027,7 +1052,7 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 				startTime := time.Now()
 				trace.markOnce("dispatch")
 				trace.setProvider(provider.Name)
-				ok, err := prs.forwardRequest(c, kind, provider, effectiveEndpoint, query, clientHeaders, currentBodyBytes, isStream, effectiveModel)
+				ok, err := prs.forwardRequestWithConcurrency(c, kind, provider, effectiveEndpoint, query, clientHeaders, currentBodyBytes, isStream, effectiveModel)
 				duration := time.Since(startTime)
 
 				if ok {
@@ -1052,11 +1077,24 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 
 					return // 成功，立即返回
 				}
+				if cerr, abort := isProviderConcurrencyAbort(err); abort {
+					fmt.Printf("[Concurrency] 🛑 Provider %s 排队超时 (%.2fs, 上限=%d)，按 wait 策略直接返回 429\n",
+						provider.Name, cerr.Waited.Seconds(), cerr.Limit)
+					writeProviderConcurrencyExceeded(c, kind, cerr)
+					return
+				}
+				if cerr, failover := isProviderConcurrencyFailover(err); failover {
+					fmt.Printf("[Concurrency] ⏭️ Provider %s 已达最大并发 (%d, 策略=%s)，跳过并切换其他渠道（不计失败）\n",
+						provider.Name, cerr.Limit, cerr.Overflow)
+					lastConcurrencyErr = cerr
+					continue
+				}
 				if errors.Is(err, ErrCodexMultiAgentNamespaceConflict) {
 					fmt.Printf("[INFO] Provider %s 与请求的多代理 namespace 定义不兼容，切换到下一个\n", provider.Name)
 					continue
 				}
 
+				nonConcurrencyAttempts++
 				// 失败：记录错误并尝试下一个
 				lastError = err
 				lastProvider = provider.Name
@@ -1117,6 +1155,10 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 			fmt.Printf("[WARN] Level %d 的所有 %d 个 provider 均失败，尝试下一 Level\n", level, len(providersInLevel))
 		}
 
+		if nonConcurrencyAttempts == 0 && lastConcurrencyErr != nil {
+			writeProviderConcurrencyExceeded(c, kind, lastConcurrencyErr)
+			return
+		}
 		// 所有 provider 都失败，返回 502
 		errorMsg := "未知错误"
 		if lastError != nil {
@@ -4400,6 +4442,13 @@ func (prs *ProviderRelayService) geminiProxyHandler(apiVersion string) gin.Handl
 
 		// 每次尝试独立记录 request_log（与 Claude/Codex 一致），失败的尝试也会落库
 		attempt := func(provider *GeminiProvider) (bool, error, bool) {
+			if provider != nil && provider.MaxConcurrency > 0 {
+				release, _, err := prs.getConcurrencyLimiter().Acquire(c.Request.Context(), ProviderKindGemini, provider.asProvider())
+				if err != nil {
+					return false, err, false
+				}
+				defer release()
+			}
 			requestLog := newGeminiRequestLog(c, isStream)
 			attemptStart := time.Now()
 			activeRequestID := defaultActiveRequestTracker.Start(requestLog, attemptStart)
@@ -4433,6 +4482,8 @@ func (prs *ProviderRelayService) geminiProxyHandler(apiVersion string) gin.Handl
 
 			var lastErr error
 			var lastProvider string
+			var lastConcurrencyErr *ProviderConcurrencyError
+			nonConcurrencyAttempts := 0
 			totalAttempts := 0
 
 			// 遍历所有 Level 和 Provider
@@ -4474,11 +4525,25 @@ func (prs *ProviderRelayService) geminiProxyHandler(apiVersion string) gin.Handl
 							return
 						}
 
+						if cerr, abort := isProviderConcurrencyAbort(err); abort {
+							fmt.Printf("[Gemini][Concurrency] 🛑 Provider %s 排队超时 (%.2fs, 上限=%d)，按 wait 策略直接返回 429\n",
+								provider.Name, cerr.Waited.Seconds(), cerr.Limit)
+							writeProviderConcurrencyExceeded(c, ProviderKindGemini, cerr)
+							return
+						}
+						if cerr, failover := isProviderConcurrencyFailover(err); failover {
+							fmt.Printf("[Gemini][Concurrency] ⏭️ Provider %s 已达最大并发 (%d, 策略=%s)，跳过并切换其他渠道（不计失败）\n",
+								provider.Name, cerr.Limit, cerr.Overflow)
+							lastConcurrencyErr = cerr
+							break
+						}
+
 						// 客户端中断：不计入失败，也不再继续调度
 						if errors.Is(err, errClientAbort) {
 							fmt.Printf("[Gemini] 客户端中断，停止调度: %s\n", provider.Name)
 							return
 						}
+						nonConcurrencyAttempts++
 
 						// 【关键修复】如果响应已写入客户端，不能重试或降级，直接返回
 						if responseWritten {
@@ -4523,6 +4588,10 @@ func (prs *ProviderRelayService) geminiProxyHandler(apiVersion string) gin.Handl
 				}
 			}
 
+			if nonConcurrencyAttempts == 0 && lastConcurrencyErr != nil {
+				writeProviderConcurrencyExceeded(c, ProviderKindGemini, lastConcurrencyErr)
+				return
+			}
 			// 所有 Provider 都失败或被拉黑
 			fmt.Printf("[Gemini] 💥 拉黑模式：所有 Provider 都失败或被拉黑（共尝试 %d 次）\n", totalAttempts)
 			writeGeminiFinalFailure(c, lastErr, lastProvider, totalAttempts)
@@ -4539,6 +4608,8 @@ func (prs *ProviderRelayService) geminiProxyHandler(apiVersion string) gin.Handl
 
 		var lastErr error
 		var lastProvider string
+		var lastConcurrencyErr *ProviderConcurrencyError
+		nonConcurrencyAttempts := 0
 		totalAttempts := 0
 		for levelIdx, level := range sortedLevels {
 			providersInLevel := levelGroups[level]
@@ -4563,11 +4634,25 @@ func (prs *ProviderRelayService) geminiProxyHandler(apiVersion string) gin.Handl
 					return // 成功，退出
 				}
 
+				if cerr, abort := isProviderConcurrencyAbort(err); abort {
+					fmt.Printf("[Gemini][Concurrency] 🛑 Provider %s 排队超时 (%.2fs, 上限=%d)，按 wait 策略直接返回 429\n",
+						provider.Name, cerr.Waited.Seconds(), cerr.Limit)
+					writeProviderConcurrencyExceeded(c, ProviderKindGemini, cerr)
+					return
+				}
+				if cerr, failover := isProviderConcurrencyFailover(err); failover {
+					fmt.Printf("[Gemini][Concurrency] ⏭️ Provider %s 已达最大并发 (%d, 策略=%s)，跳过并切换其他渠道（不计失败）\n",
+						provider.Name, cerr.Limit, cerr.Overflow)
+					lastConcurrencyErr = cerr
+					continue
+				}
+
 				// 客户端中断：不计入失败，也不再继续调度
 				if errors.Is(err, errClientAbort) {
 					fmt.Printf("[Gemini] 客户端中断，停止调度: %s\n", provider.Name)
 					return
 				}
+				nonConcurrencyAttempts++
 
 				// 【关键修复】如果响应已写入客户端，不能降级到其他 provider，直接返回
 				if responseWritten {
@@ -4611,6 +4696,10 @@ func (prs *ProviderRelayService) geminiProxyHandler(apiVersion string) gin.Handl
 			fmt.Printf("[Gemini] Level %d 的所有 %d 个 provider 均失败，尝试下一 Level\n", level, len(providersInLevel))
 		}
 
+		if nonConcurrencyAttempts == 0 && lastConcurrencyErr != nil {
+			writeProviderConcurrencyExceeded(c, ProviderKindGemini, lastConcurrencyErr)
+			return
+		}
 		// 所有 Level 都失败
 		fmt.Printf("[Gemini] ✗ 所有 provider 均失败 | 最后错误: %v\n", lastErr)
 		writeGeminiFinalFailure(c, lastErr, lastProvider, totalAttempts)
@@ -5113,6 +5202,8 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 
 			var lastError error
 			var lastProvider string
+			var lastConcurrencyErr *ProviderConcurrencyError
+			nonConcurrencyAttempts := 0
 			totalAttempts := 0
 
 			// 遍历所有 Level 和 Provider
@@ -5163,7 +5254,7 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 							provider.Name, level, retryCount+1, maxRetryPerProvider, effectiveModel)
 
 						startTime := time.Now()
-						ok, err := prs.forwardRequest(c, kind, provider, effectiveEndpoint, query, clientHeaders, currentBodyBytes, isStream, effectiveModel)
+						ok, err := prs.forwardRequestWithConcurrency(c, kind, provider, effectiveEndpoint, query, clientHeaders, currentBodyBytes, isStream, effectiveModel)
 						duration := time.Since(startTime)
 
 						if ok {
@@ -5176,6 +5267,20 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 							return
 						}
 
+						if cerr, abort := isProviderConcurrencyAbort(err); abort {
+							fmt.Printf("[CustomCLI][Concurrency] 🛑 Provider %s 排队超时 (%.2fs, 上限=%d)，按 wait 策略直接返回 429\n",
+								provider.Name, cerr.Waited.Seconds(), cerr.Limit)
+							writeProviderConcurrencyExceeded(c, kind, cerr)
+							return
+						}
+						if cerr, failover := isProviderConcurrencyFailover(err); failover {
+							fmt.Printf("[CustomCLI][Concurrency] ⏭️ Provider %s 已达最大并发 (%d, 策略=%s)，跳过并切换其他渠道（不计失败）\n",
+								provider.Name, cerr.Limit, cerr.Overflow)
+							lastConcurrencyErr = cerr
+							break
+						}
+
+						nonConcurrencyAttempts++
 						// 失败处理
 						lastError = err
 						lastProvider = provider.Name
@@ -5218,6 +5323,10 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 				}
 			}
 
+			if nonConcurrencyAttempts == 0 && lastConcurrencyErr != nil {
+				writeProviderConcurrencyExceeded(c, kind, lastConcurrencyErr)
+				return
+			}
 			// 所有 Provider 都失败或被拉黑
 			fmt.Printf("[CustomCLI][ERROR] 💥 拉黑模式：所有 Provider 都失败或被拉黑（共尝试 %d 次）\n", totalAttempts)
 
@@ -5246,6 +5355,8 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 		var lastError error
 		var lastProvider string
 		var lastDuration time.Duration
+		var lastConcurrencyErr *ProviderConcurrencyError
+		nonConcurrencyAttempts := 0
 		totalAttempts := 0
 
 		for _, level := range levels {
@@ -5278,7 +5389,7 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 				effectiveEndpoint := provider.GetEffectiveEndpoint(endpoint)
 
 				startTime := time.Now()
-				ok, err := prs.forwardRequest(c, kind, provider, effectiveEndpoint, query, clientHeaders, currentBodyBytes, isStream, effectiveModel)
+				ok, err := prs.forwardRequestWithConcurrency(c, kind, provider, effectiveEndpoint, query, clientHeaders, currentBodyBytes, isStream, effectiveModel)
 				duration := time.Since(startTime)
 
 				if ok {
@@ -5290,6 +5401,20 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 					return
 				}
 
+				if cerr, abort := isProviderConcurrencyAbort(err); abort {
+					fmt.Printf("[CustomCLI][Concurrency] 🛑 Provider %s 排队超时 (%.2fs, 上限=%d)，按 wait 策略直接返回 429\n",
+						provider.Name, cerr.Waited.Seconds(), cerr.Limit)
+					writeProviderConcurrencyExceeded(c, kind, cerr)
+					return
+				}
+				if cerr, failover := isProviderConcurrencyFailover(err); failover {
+					fmt.Printf("[CustomCLI][Concurrency] ⏭️ Provider %s 已达最大并发 (%d, 策略=%s)，跳过并切换其他渠道（不计失败）\n",
+						provider.Name, cerr.Limit, cerr.Overflow)
+					lastConcurrencyErr = cerr
+					continue
+				}
+
+				nonConcurrencyAttempts++
 				lastError = err
 				lastProvider = provider.Name
 				lastDuration = duration
@@ -5335,6 +5460,10 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 			fmt.Printf("[CustomCLI][WARN] Level %d 的所有 %d 个 provider 均失败，尝试下一 Level\n", level, len(providersInLevel))
 		}
 
+		if nonConcurrencyAttempts == 0 && lastConcurrencyErr != nil {
+			writeProviderConcurrencyExceeded(c, kind, lastConcurrencyErr)
+			return
+		}
 		// 所有 provider 都失败
 		errorMsg := "未知错误"
 		if lastError != nil {

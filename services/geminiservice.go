@@ -51,6 +51,11 @@ type GeminiProvider struct {
 	ModelMapping    map[string]string `json:"modelMapping,omitempty"`
 	// NeverBlacklist 永不拉黑：失败不计数、不触发拉黑
 	NeverBlacklist bool `json:"neverBlacklist,omitempty"`
+	// 渠道并发限制配置（与 Claude/Codex 供应商语义一致）
+	MaxConcurrency         int    `json:"maxConcurrency,omitempty"`
+	ConcurrencyOverflow    string `json:"concurrencyOverflow,omitempty"`
+	ConcurrencyWaitSeconds int    `json:"concurrencyWaitSeconds,omitempty"`
+	ConcurrencyGroup       string `json:"concurrencyGroup,omitempty"`
 
 	// NumericID 稳定的数字 ID：可用性监控、连通性测试等按 int64 ID 寻址的功能使用。
 	// 首次加载/新增时自动分配（max+1），之后不变。
@@ -79,6 +84,10 @@ func (p *GeminiProvider) asProvider() Provider {
 		SupportedModels:            p.SupportedModels,
 		ModelMapping:               p.ModelMapping,
 		NeverBlacklist:             p.NeverBlacklist,
+		MaxConcurrency:             p.MaxConcurrency,
+		ConcurrencyOverflow:        p.ConcurrencyOverflow,
+		ConcurrencyWaitSeconds:     p.ConcurrencyWaitSeconds,
+		ConcurrencyGroup:           p.ConcurrencyGroup,
 		AvailabilityMonitorEnabled: p.AvailabilityMonitorEnabled,
 		ConnectivityAutoBlacklist:  p.ConnectivityAutoBlacklist,
 		AvailabilityConfig:         p.AvailabilityConfig,
@@ -1155,6 +1164,10 @@ func (s *GeminiService) DuplicateProvider(sourceID string) (*GeminiProvider, err
 		Enabled:                  false, // 默认禁用，避免与源供应商冲突
 		FixFunctionCallFragments: source.FixFunctionCallFragments,
 		NeverBlacklist:           false, // 副本默认关闭永不拉黑（与 Claude/Codex 一致）
+		MaxConcurrency:           source.MaxConcurrency,
+		ConcurrencyOverflow:      source.ConcurrencyOverflow,
+		ConcurrencyWaitSeconds:   source.ConcurrencyWaitSeconds,
+		ConcurrencyGroup:         source.ConcurrencyGroup,
 	}
 
 	if source.SupportedModels != nil {

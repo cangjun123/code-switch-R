@@ -626,7 +626,11 @@
           "connectivityCheck": "Connectivity Check (deprecated)",
           "connectivityTestModel": "Test Model",
           "connectivityTestEndpoint": "Test Endpoint",
-          "connectivityAuthType": "Auth Method"
+          "connectivityAuthType": "Auth Method",
+          "maxConcurrency": "Max Concurrent Requests (optional)",
+          "concurrencyOverflow": "Overflow Policy",
+          "concurrencyWaitSeconds": "Max Queue Wait (seconds)",
+          "concurrencyGroup": "Shared Concurrency Group (optional)"
         },
         "placeholders": {
           "name": "e.g. AICoding.sh",
@@ -643,7 +647,11 @@
           "customModel": "Or enter custom model",
           "customEndpoint": "Or enter custom endpoint",
           "customAuthHeader": "Custom header name (e.g. Authorization, X-Custom-Key)",
-          "searchIcon": "Search icons..."
+          "searchIcon": "Search icons...",
+          "maxConcurrency": "Leave blank or 0 for unlimited (e.g. 2 for single account)",
+          "concurrencyWaitSeconds": "Default: 60s",
+          "concurrencyWaitFailoverSeconds": "Default: 15s",
+          "concurrencyGroup": "Blank = isolated; same name shares pool across tabs (e.g. cpa-plus)"
         },
         "noIconResults": "No matching icons found",
         "hints": {
@@ -669,7 +677,11 @@
           "connectivityCheck": "When enabled, connectivity to this provider will be tested periodically; enabling this may consume a small amount of tokens",
           "connectivityTestModel": "Select a model for connectivity testing, or leave empty to use platform default",
           "connectivityTestEndpoint": "Select or enter API endpoint path",
-          "connectivityAuthType": "Default is Bearer. Use X-API-Key for Anthropic-style APIs. Enter custom header name in the text field if needed."
+          "connectivityAuthType": "Default is Bearer. Use X-API-Key for Anthropic-style APIs. Enter custom header name in the text field if needed.",
+          "maxConcurrency": "Caps active in-flight requests (slot is held until SSE streaming completes). Leave blank or 0 for unlimited.",
+          "concurrencyOverflow": "How requests behave when all slots are busy. Overflow skips never count as failures or trigger blacklisting.",
+          "concurrencyWaitSeconds": "Maximum time to wait in FIFO queue for a free slot. Leave blank for policy default (60s for wait, 15s for wait & failover).",
+          "concurrencyGroup": "Providers sharing the same group name (even across Codex / GPT-Image / Claude tabs) share one concurrency pool."
         },
         "actions": {
           "cancel": "Cancel",
@@ -714,7 +726,15 @@
           "nameDuplicate": "This name is already used by another provider"
         },
         "saveFailed": "Failed to save provider configuration",
-        "renameHint": "Renaming resets this provider's blacklist state"
+        "renameHint": "Renaming resets this provider's blacklist state",
+        "concurrencyOverflow": {
+          "wait": "Queue Only (never failover)",
+          "waitDesc": "Wait in FIFO queue; return HTTP 429 on timeout without spilling over to pay-as-you-go backup providers",
+          "waitFailover": "Queue then Failover on Timeout",
+          "waitFailoverDesc": "Wait up to the timeout for a free slot, then fail over to the next available provider",
+          "failover": "Failover Immediately",
+          "failoverDesc": "Skip immediately to the next available provider when full (returns 429 if all candidates are saturated)"
+        }
       },
       "levelDesc": {
         "highest": "Highest Priority",
@@ -772,6 +792,14 @@
         "loadAppSettingsFailed": "Failed to load application settings",
         "loadHeatmapFailed": "Failed to load usage heatmap",
         "loadProvidersFailed": "Failed to load providers for {tab} tab"
+      },
+      "concurrency": {
+        "badge": "Max {limit}",
+        "limitPrefix": "Max concurrency {limit}",
+        "waitTooltip": "Queue only ({seconds}s timeout -> 429)",
+        "waitFailoverTooltip": "Queue {seconds}s then failover",
+        "failoverTooltip": "Failover immediately when full",
+        "groupSuffix": "Group: {group}"
       }
     },
     "logs": {
