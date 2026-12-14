@@ -554,7 +554,13 @@
         "close": "Close",
         "retry": "Retry",
         "error": "Verification failed",
-        "notCovered": "This model is not covered by the fingerprint bank"
+        "notCovered": "This model is not covered by the fingerprint bank",
+        "allFamilies": "All",
+        "searchPlaceholder": "Search models (e.g. 6.3 / gemini / deepseek)",
+        "noModelMatch": "No matching models",
+        "requestModelLabel": "Request Model Override (optional):",
+        "requestModelDefaultPrefix": "Default",
+        "requestModelPlaceholder": "Leave blank to use selected model ID, or enter alias (e.g. deepseek-chat)"
       },
       "importConfig": {
         "tooltip": "Import {providers} providers",

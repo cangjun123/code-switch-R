@@ -2,6 +2,12 @@ package services
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"codeswitch/services/modeltrace"
@@ -101,7 +107,7 @@ func TestExtractResponsesText(t *testing.T) {
 
 	// 截断（max_output_tokens）-> 丢弃
 	body, _ = json.Marshal(map[string]interface{}{
-		"status":            "incomplete",
+		"status":             "incomplete",
 		"incomplete_details": map[string]string{"reason": "max_output_tokens"},
 		"output": []map[string]interface{}{
 			{"content": []map[string]string{{"type": "output_text", "text": "5 8"}}},
@@ -259,11 +265,11 @@ func TestChallengeOutputSelfConsistency(t *testing.T) {
 
 func TestExtractStreamDelta(t *testing.T) {
 	tests := []struct {
-		name       string
-		payload    string
-		wantText   string
-		wantStop   string
-		wantErr    bool
+		name     string
+		payload  string
+		wantText string
+		wantStop string
+		wantErr  bool
 	}{
 		{
 			name:     "OpenAI Responses output_text.delta (string delta)",
@@ -330,5 +336,110 @@ func TestExtractStreamDelta(t *testing.T) {
 				t.Errorf("extractStreamDelta() stop = %q, want %q", stop, tt.wantStop)
 			}
 		})
+	}
+}
+
+func TestGeminiChallengeExtractionAndEndToEndVerify(t *testing.T) {
+	// 1. 验证跳过 thought=true 分片以及 MAX_TOKENS 截断拒绝
+	sseBody := strings.Join([]string{
+		`data: {"candidates":[{"content":{"parts":[{"text":"let me think 1 2 3","thought":true}]}}]}`,
+		"",
+		`data: {"candidates":[{"content":{"parts":[{"text":"101, 202, 303"}]},"finishReason":"STOP"}]}`,
+		"",
+	}, "\n")
+	got, err := consumeGeminiChallengeSSE(strings.NewReader(sseBody), nil)
+	if err != nil || got != "101, 202, 303" {
+		t.Fatalf("consumeGeminiChallengeSSE = (%q, %v), want 101, 202, 303", got, err)
+	}
+
+	truncSSE := `data: {"candidates":[{"content":{"parts":[{"text":"101, 202"}]},"finishReason":"MAX_TOKENS"}]}` + "\n"
+	if _, err := consumeGeminiChallengeSSE(strings.NewReader(truncSSE), nil); err == nil {
+		t.Fatal("expected MAX_TOKENS truncation error")
+	}
+
+	// 2. 用真实对拍样本驱动 3 轮端到端 VerifyProviderModel（覆盖 Gemini 通道与别名匹配）
+	rawCases, err := os.ReadFile("modeltrace/testdata/conformance_samples.json")
+	if err != nil {
+		t.Fatalf("read conformance_samples.json: %v", err)
+	}
+	var cases []struct {
+		Name    string              `json:"name"`
+		Outputs []modeltrace.Output `json:"outputs"`
+	}
+	if err := json.Unmarshal(rawCases, &cases); err != nil {
+		t.Fatal(err)
+	}
+	var haikuOutputs []modeltrace.Output
+	for _, c := range cases {
+		if c.Name == "scored-claude-haiku-4.5" {
+			haikuOutputs = c.Outputs
+			break
+		}
+	}
+	if len(haikuOutputs) != 3 {
+		t.Fatalf("expected 3 haiku outputs, got %d", len(haikuOutputs))
+	}
+
+	var turn atomic.Int32
+	geminiMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("x-goog-api-key") != "gm-key-123" {
+			http.Error(w, "missing x-goog-api-key", http.StatusUnauthorized)
+			return
+		}
+		idx := int(turn.Add(1)-1) % len(haikuOutputs)
+		w.Header().Set("Content-Type", "text/event-stream")
+		payload, _ := json.Marshal(map[string]interface{}{
+			"candidates": []map[string]interface{}{
+				{
+					"content": map[string]interface{}{
+						"parts": []map[string]interface{}{
+							{"text": haikuOutputs[idx].Text},
+						},
+					},
+					"finishReason": "STOP",
+				},
+			},
+		})
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
+	}))
+	defer geminiMock.Close()
+
+	tmpHome := t.TempDir()
+	t.Setenv("HOME", tmpHome)
+	t.Setenv("USERPROFILE", tmpHome)
+
+	gs := NewGeminiService("")
+	if err := gs.AddProvider(GeminiProvider{
+		ID:      "gm-test-1",
+		Name:    "TestGeminiRelay",
+		BaseURL: geminiMock.URL,
+		APIKey:  "gm-key-123",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("AddProvider: %v", err)
+	}
+	gmProviders := gs.GetProviders()
+	if len(gmProviders) != 1 {
+		t.Fatalf("expected 1 gemini provider")
+	}
+	numID := gmProviders[0].NumericID
+
+	ps := NewProviderService()
+	ps.SetGeminiSource(gs)
+	mts := NewModelTraceService(ps)
+
+	// 请求 gemini-3.5-flash，但模拟上游实际返回的是 claude-haiku-4.5 的分布 -> 应准确检出 mismatch（疑似偷换）！
+	res := mts.VerifyProviderModel("gemini", numID, "gemini-3.5-flash")
+	if !res.Success || res.Verdict != "mismatch" || res.TopModel != "claude-haiku-4.5" {
+		t.Fatalf("expected mismatch -> claude-haiku-4.5, got %+v", res)
+	}
+	if res.Attempts != 3 {
+		t.Fatalf("expected 3 calibrated rounds, got %d", res.Attempts)
+	}
+
+	// 验证连字符别名 claude-haiku-4-5-20251001 + 自定义请求模型名覆盖 -> 应准确判定 match！
+	resMatch := mts.VerifyProviderModelCustom("gemini", numID, "claude-haiku-4-5-20251001", "gemini-3.5-flash")
+	if !resMatch.Success || resMatch.Verdict != "match" || !resMatch.ExpectedMatched {
+		t.Fatalf("expected match with custom request model & alias, got %+v", resMatch)
 	}
 }

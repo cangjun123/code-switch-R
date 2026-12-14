@@ -555,7 +555,13 @@
         "close": "关闭",
         "retry": "重新检测",
         "error": "检测失败",
-        "notCovered": "该模型不在指纹库覆盖范围内"
+        "notCovered": "该模型不在指纹库覆盖范围内",
+        "allFamilies": "全部",
+        "searchPlaceholder": "搜索模型（如 6.3 / gemini / deepseek）",
+        "noModelMatch": "没有匹配的模型",
+        "requestModelLabel": "请求模型名（可选）：",
+        "requestModelDefaultPrefix": "默认",
+        "requestModelPlaceholder": "留空默认使用所选模型 ID，上游用别名（如 deepseek-chat）时可填"
       },
       "importConfig": {
         "tooltip": "导入 {providers} 个供应商",

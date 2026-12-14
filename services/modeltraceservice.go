@@ -218,7 +218,19 @@ func (mts *ModelTraceService) VerifyProviderModel(
 ) ModelTraceResult {
 	start := time.Now()
 
+	_ = start
+	return mts.VerifyProviderModelCustom(platform, providerID, expectedModel, "")
+}
+
+// VerifyProviderModelCustom 执行多家族模型指纹鉴伪，支持可选指定 requestModel（当上游使用如 deepseek-chat 等自定义别名时覆盖实际请求模型名）。
+func (mts *ModelTraceService) VerifyProviderModelCustom(platform string, providerID int64, expectedModel string, requestModel string) ModelTraceResult {
+	start := time.Now()
+	if mts.providerService == nil {
+		return ModelTraceResult{Verdict: "error", Message: "供应商服务未配置"}
+	}
+
 	expectedModel = strings.TrimSpace(expectedModel)
+	requestModel = strings.TrimSpace(requestModel)
 	if expectedModel == "" {
 		return ModelTraceResult{Verdict: "error", Message: "未指定待检测模型"}
 	}
@@ -229,7 +241,7 @@ func (mts *ModelTraceService) VerifyProviderModel(
 	if !bank.ContainsModel(expectedModel) {
 		return ModelTraceResult{
 			Verdict: "error",
-			Message: fmt.Sprintf("模型 %s 不在指纹库覆盖范围内（仅支持 GPT 5.x/6 与 Claude 4.5+/5 系列）", expectedModel),
+			Message: fmt.Sprintf("模型 %s 不在指纹库覆盖范围内（支持 GPT / Claude / Gemini / DeepSeek / Qwen / Grok / GLM 等 16 个家族共 80+ 模型）", expectedModel),
 		}
 	}
 
@@ -248,29 +260,36 @@ func (mts *ModelTraceService) VerifyProviderModel(
 		return ModelTraceResult{Verdict: "error", Message: "未找到指定供应商"}
 	}
 
-	// 模型映射生效：外部模型名 -> provider 实际请求的内部模型名
-	apiModel := provider.GetEffectiveModel(expectedModel)
-	if apiModel != expectedModel && !bank.ContainsModel(apiModel) {
-		return ModelTraceResult{
-			Verdict:       "error",
-			ExpectedModel: expectedModel,
-			Message: fmt.Sprintf(
-				"该供应商把 %s 映射为 %s，映射目标不在指纹库覆盖范围内，无法比对真伪",
-				expectedModel, apiModel),
+	var apiModel string
+	compareTarget := expectedModel
+	if requestModel != "" {
+		apiModel = provider.GetEffectiveModel(requestModel)
+	} else {
+		// 模型映射生效：外部模型名 -> provider 实际请求的内部模型名
+		apiModel = provider.GetEffectiveModel(expectedModel)
+		if apiModel != expectedModel && !bank.ContainsModel(apiModel) {
+			return ModelTraceResult{
+				Verdict:       "error",
+				ExpectedModel: expectedModel,
+				Message: fmt.Sprintf(
+					"该供应商把 %s 映射为 %s，映射目标不在指纹库覆盖范围内，无法比对真伪",
+					expectedModel, apiModel),
+			}
 		}
+		compareTarget = apiModel
 	}
 
 	// 每次调用一个会话 ID，前端据此过滤进度事件
 	sessionID := fmt.Sprintf("mt-%d-%s", providerID, modeltrace.NewSessionToken())
 	if apiModel != expectedModel {
 		mts.emitProgress(sessionID, providerID, expectedModel, "sending", 1, start,
-			fmt.Sprintf("已应用模型映射 %s → %s，正在发起检测…", expectedModel, apiModel))
+			fmt.Sprintf("请求模型 %s（比对目标 %s），正在发起多轮采样检测…", apiModel, expectedModel))
 	} else {
 		mts.emitProgress(sessionID, providerID, expectedModel, "sending", 1, start,
 			fmt.Sprintf("正在对 %s（%s）发起检测…", provider.Name, expectedModel))
 	}
 
-	result, attempts, rawOutput, verifyErr := mts.verifyWithRetries(sessionID, start, providerID, expectedModel, provider, platform, apiModel, bank)
+	result, attempts, rawOutput, verifyErr := mts.verifyWithRetries(sessionID, start, providerID, expectedModel, provider, platform, apiModel, compareTarget, bank)
 	result.ExpectedModel = expectedModel
 	result.Attempts = attempts
 	result.LatencyMs = int(time.Since(start).Milliseconds())
@@ -285,9 +304,8 @@ func (mts *ModelTraceService) VerifyProviderModel(
 		return result
 	}
 
-	// 比对对象是映射后的 apiModel（provider 实际转发的模型）。
-	// 与外部名 expectedModel 比对会把用户自己配置的映射误判为"偷换"。
-	result.ExpectedMatched = result.TopModel == apiModel
+	// 使用支持规范化与别名的 MatchesModel（如 gpt-6.1-sol <-> gpt-6-astra、claude-opus-5-5 <-> claude-opus-5.5）
+	result.ExpectedMatched = bank.MatchesModel(result.TopModel, compareTarget)
 	if result.ExpectedMatched {
 		result.Verdict = "match"
 		mts.emitProgress(sessionID, providerID, expectedModel, "done", attempts, start, "检测完成：身份一致")
@@ -299,79 +317,111 @@ func (mts *ModelTraceService) VerifyProviderModel(
 }
 
 const (
-	// maxVerifyAttempts 单次鉴伪最多尝试的挑战数（目标 1 条有效回答）
-	maxVerifyAttempts = 3
-	// verifyTotalBudget 整个鉴伪流程的总时间预算（含全部重试），
-	// 避免单次超时 × 重试次数导致长时间不可取消的阻塞
-	verifyTotalBudget = 4 * time.Minute
+	// targetVerifySamples 完整校准所需的有效样本轮数（Dubias shared-detector-v2 标准 3 轮校准）
+	targetVerifySamples = modeltrace.RecommendedQueries
+	// maxVerifyAttempts 单次鉴伪最多发送的请求次数（含单轮失败/截断后的补采重试）
+	maxVerifyAttempts = 5
+	// verifyTotalBudget 整个鉴伪流程的总时间预算（含全部采样轮次）
+	verifyTotalBudget = 5 * time.Minute
 	// perAttemptTimeout 单次挑战请求的超时（受总预算约束）
 	perAttemptTimeout = 2 * time.Minute
 )
 
-// verifyWithRetries 发挑战直到拿到一条有效回答或用尽尝试次数 / 总预算。
-// 过程中的每个阶段通过 emitProgress 推送实时进度。
-func (mts *ModelTraceService) verifyWithRetries(sessionID string, start time.Time, providerID int64, expectedModel string, provider *Provider, platform, apiModel string, bank *modeltrace.Bank) (ModelTraceResult, int, string, error) {
+// verifyWithRetries 顺序采集 targetVerifySamples (3) 组有效数字序列（单并发防账号风控），支持流式实时回显与部分样本降级评分。
+func (mts *ModelTraceService) verifyWithRetries(sessionID string, start time.Time, providerID int64, expectedModel string, provider *Provider, platform, apiModel, compareTarget string, bank *modeltrace.Bank) (ModelTraceResult, int, string, error) {
 	challenges := modeltrace.GenerateChallenges(maxVerifyAttempts)
-	var lastRaw string
+	var collected []modeltrace.Output
+	var rawParts []string
 	var lastErr error
 	attempts := 0
 	budgetCtx, cancel := context.WithTimeout(context.Background(), verifyTotalBudget)
 	defer cancel()
+
+	streamer := newStreamChunker(sessionID, providerID, expectedModel, mts.emitter)
+
 	for _, challenge := range challenges {
-		attempts++
-		if attempts > 1 {
-			mts.emitProgress(sessionID, providerID, expectedModel, "retrying", attempts, start,
-				fmt.Sprintf("第 %d 次回答无效（%v），正在发送新的挑战…", attempts-1, lastErr))
+		if len(collected) >= targetVerifySamples {
+			break
 		}
-		mts.emitProgress(sessionID, providerID, expectedModel, "sending", attempts, start,
-			"挑战已发出，正在等待模型生成约 300 个随机整数（通常 30 秒到 2 分钟）…")
-		streamer := newStreamChunker(sessionID, providerID, expectedModel, mts.emitter)
+		attempts++
+		sampleIdx := len(collected) + 1
+		if attempts > sampleIdx && lastErr != nil {
+			mts.emitProgress(sessionID, providerID, expectedModel, "retrying", attempts, start,
+				fmt.Sprintf("上一轮回答无效（%v），正在补采第 %d/%d 组样本…", lastErr, sampleIdx, targetVerifySamples))
+		} else {
+			mts.emitProgress(sessionID, providerID, expectedModel, "sending", attempts, start,
+				fmt.Sprintf("正在采集第 %d/%d 组数字指纹样本（生成约 300 个整数）…", sampleIdx, targetVerifySamples))
+		}
+		if attempts > 1 {
+			streamer.Add(fmt.Sprintf("\n\n── [第 %d/%d 组采样] ──\n", sampleIdx, targetVerifySamples))
+			streamer.Flush()
+		}
+
 		text, err := mts.requestChallenge(budgetCtx, provider, platform, apiModel, challenge.Prompt, streamer)
 		if err != nil {
 			lastErr = err
 			if budgetCtx.Err() != nil {
-				mts.emitProgress(sessionID, providerID, expectedModel, "failed", attempts, start, "总时间预算耗尽，停止重试")
-				break // 总预算耗尽，停止重试
+				if len(collected) == 0 {
+					mts.emitProgress(sessionID, providerID, expectedModel, "failed", attempts, start, "总时间预算耗尽，停止重试")
+				}
+				break
 			}
 			continue
 		}
-		lastRaw = text
-		mts.emitProgress(sessionID, providerID, expectedModel, "received", attempts, start,
-			fmt.Sprintf("已收到回答（%d 字符），正在解析数字序列并计算指纹…", len([]rune(text))))
-		outputs := []modeltrace.Output{{
+
+		out := modeltrace.Output{
 			Text:          text,
 			ExpectedCount: challenge.ExpectedCount,
-		}}
-		analysis, err := modeltrace.Analyze(outputs, "", bank)
-		if err != nil {
-			lastErr = fmt.Errorf("回答无效（有效数字不足）: %w", err)
+		}
+		if _, _, ok := modeltrace.PrepareOutput(out); !ok {
+			lastErr = fmt.Errorf("有效整数不足（需至少 %d 个 1~355 整数）", modeltrace.MinimumAcceptedNumbers(challenge.ExpectedCount))
 			continue
 		}
-		probabilities := make([]ModelTraceProbability, 0, len(analysis.Results))
-		for _, item := range analysis.Results {
-			probabilities = append(probabilities, ModelTraceProbability{
-				Model:             item.Model,
-				DisplayName:       item.DisplayName,
-				Family:            item.Family,
-				FamilyName:        item.FamilyName,
-				Probability:       item.Probability,
-				ProfileSimilarity: item.ProfileSimilarity,
-			})
+		// 单轮先过一次序列形态防伪校验，避免坏样本混入
+		if _, singleErr := modeltrace.Analyze([]modeltrace.Output{out}, compareTarget, bank); singleErr != nil {
+			lastErr = singleErr
+			continue
 		}
-		return ModelTraceResult{
-			Success:          true,
-			Message:          "",
-			TopModel:         analysis.TopModel,
-			TopModelName:     analysis.PredictionName,
-			TopProbability:   analysis.Probability,
-			ValidNumberCount: analysis.ValidNumberCount,
-			Probabilities:    probabilities,
-		}, attempts, lastRaw, nil
+
+		collected = append(collected, out)
+		rawParts = append(rawParts, text)
+		mts.emitProgress(sessionID, providerID, expectedModel, "received", attempts, start,
+			fmt.Sprintf("已完成 %d/%d 组有效样本采集…", len(collected), targetVerifySamples))
 	}
-	if lastErr == nil {
-		lastErr = errors.New("未能获得有效回答")
+
+	joinedRaw := strings.Join(rawParts, "\n\n---\n\n")
+	if len(collected) == 0 {
+		if lastErr == nil {
+			lastErr = errors.New("未能获得有效回答")
+		}
+		return ModelTraceResult{}, attempts, joinedRaw, lastErr
 	}
-	return ModelTraceResult{}, attempts, lastRaw, lastErr
+
+	analysis, err := modeltrace.Analyze(collected, compareTarget, bank)
+	if err != nil {
+		return ModelTraceResult{}, attempts, joinedRaw, err
+	}
+
+	probabilities := make([]ModelTraceProbability, 0, len(analysis.Results))
+	for _, item := range analysis.Results {
+		probabilities = append(probabilities, ModelTraceProbability{
+			Model:             item.Model,
+			DisplayName:       item.DisplayName,
+			Family:            item.Family,
+			FamilyName:        item.FamilyName,
+			Probability:       item.Probability,
+			ProfileSimilarity: item.ProfileSimilarity,
+		})
+	}
+	return ModelTraceResult{
+		Success:          true,
+		Message:          "",
+		TopModel:         analysis.TopModel,
+		TopModelName:     analysis.PredictionName,
+		TopProbability:   analysis.Probability,
+		ValidNumberCount: analysis.ValidNumberCount,
+		Probabilities:    probabilities,
+	}, attempts, joinedRaw, nil
 }
 
 // completionAuthHeader 按认证方式返回 (header 名, header 值)。
@@ -510,6 +560,22 @@ func compactUpstreamError(details string) string {
 // 优先以 SSE 流式请求并把生成片段经 streamer 实时推送（streamer 为 nil 时退化为非流式）。
 // 不传 temperature（用渠道默认，测线上真实状态）。
 func (mts *ModelTraceService) requestChallenge(parent context.Context, provider *Provider, platform, apiModel, prompt string, streamer *streamChunker) (string, error) {
+	if strings.EqualFold(strings.TrimSpace(platform), ProviderKindGemini) {
+		return mts.requestGeminiChallenge(parent, provider, apiModel, prompt, streamer)
+	}
+	text, err := mts.requestStandardChallenge(parent, provider, platform, apiModel, prompt, streamer)
+	if err != nil {
+		// 部分 OpenRouter / New-API 兼容网关对 Claude 模型要求点号版 ID（claude-opus-5.5），而官方 Anthropic 要求连字符版（claude-opus-5-5）
+		if alt := modeltrace.AlternateClaudeModelID(apiModel); alt != "" && (strings.Contains(err.Error(), "HTTP 400") || strings.Contains(err.Error(), "HTTP 404")) {
+			if altText, altErr := mts.requestStandardChallenge(parent, provider, platform, alt, prompt, streamer); altErr == nil {
+				return altText, nil
+			}
+		}
+	}
+	return text, err
+}
+
+func (mts *ModelTraceService) requestStandardChallenge(parent context.Context, provider *Provider, platform, apiModel, prompt string, streamer *streamChunker) (string, error) {
 	endpoint := resolveConnectivityEndpoint(provider, platform)
 	protocol := provider.ResolveUpstreamProtocol(endpoint)
 	targetURL := joinURL(provider.APIURL, endpoint)
@@ -568,7 +634,7 @@ func (mts *ModelTraceService) requestChallenge(parent context.Context, provider 
 	if useStream && resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
 		resp.Body.Close()
-		if fallback, fbErr := mts.requestChallenge(parent, provider, platform, apiModel, prompt, nil); fbErr == nil {
+		if fallback, fbErr := mts.requestStandardChallenge(parent, provider, platform, apiModel, prompt, nil); fbErr == nil {
 			return fallback, nil
 		}
 		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, compactUpstreamError(string(body)))
@@ -589,7 +655,7 @@ func (mts *ModelTraceService) requestChallenge(parent context.Context, provider 
 			return text, nil
 		}
 		resp.Body.Close()
-		return mts.requestChallenge(parent, provider, platform, apiModel, prompt, nil)
+		return mts.requestStandardChallenge(parent, provider, platform, apiModel, prompt, nil)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -897,4 +963,233 @@ func extractResponsesText(body []byte) (string, error) {
 		return "", errors.New("上游响应中没有文本内容")
 	}
 	return text.String(), nil
+}
+
+// buildGeminiChallengeBody 构造 Gemini generateContent / streamGenerateContent 请求体。
+func buildGeminiChallengeBody(prompt string) ([]byte, error) {
+	body := map[string]interface{}{
+		"contents": []map[string]interface{}{
+			{
+				"role": "user",
+				"parts": []map[string]string{
+					{"text": prompt},
+				},
+			},
+		},
+		"generationConfig": map[string]interface{}{
+			"maxOutputTokens": 4096,
+		},
+	}
+	return json.Marshal(body)
+}
+
+// requestGeminiChallenge 使用 Gemini 原生接口（优先 SSE 流式，失败自动回退非流式）发送指纹挑战。
+func (mts *ModelTraceService) requestGeminiChallenge(parent context.Context, provider *Provider, apiModel, prompt string, streamer *streamChunker) (string, error) {
+	useStream := streamer != nil
+	endpoint := resolveGeminiProbeEndpoint("", apiModel, useStream)
+	targetURL := joinURL(provider.APIURL, endpoint)
+	reqBody, err := buildGeminiChallengeBody(prompt)
+	if err != nil {
+		return "", fmt.Errorf("构造 Gemini 请求失败: %w", err)
+	}
+
+	ctx, cancel := context.WithTimeout(parent, perAttemptTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(reqBody))
+	if err != nil {
+		return "", fmt.Errorf("创建 Gemini 请求失败: %w", err)
+	}
+	if useStream {
+		req.Header.Set("Accept", "text/event-stream")
+	} else {
+		req.Header.Set("Accept", "application/json")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if provider.APIKey != "" {
+		req.Header.Set(geminiProbeAuthHeader, provider.APIKey)
+	}
+
+	resp, err := mts.client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("无法连接 Gemini 接口: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if useStream && resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 8192))
+		resp.Body.Close()
+		if fallback, fbErr := mts.requestGeminiChallenge(parent, provider, apiModel, prompt, nil); fbErr == nil {
+			return fallback, nil
+		}
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, compactUpstreamError(string(body)))
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, compactUpstreamError(string(body)))
+	}
+
+	if useStream && strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+		text, streamErr := consumeGeminiChallengeSSE(resp.Body, streamer)
+		if streamErr != nil {
+			return "", streamErr
+		}
+		if text != "" {
+			return text, nil
+		}
+		resp.Body.Close()
+		return mts.requestGeminiChallenge(parent, provider, apiModel, prompt, nil)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return "", fmt.Errorf("读取 Gemini 响应失败: %w", err)
+	}
+	text, err := extractGeminiChallengeText(body)
+	if err == nil && streamer != nil && text != "" {
+		streamer.Add(text)
+		streamer.Flush()
+	}
+	return text, err
+}
+
+type geminiChallengePayload struct {
+	Error      json.RawMessage `json:"error"`
+	Candidates []struct {
+		Content struct {
+			Parts []struct {
+				Text    string `json:"text"`
+				Thought bool   `json:"thought"`
+			} `json:"parts"`
+		} `json:"content"`
+		FinishReason string `json:"finishReason"`
+	} `json:"candidates"`
+	PromptFeedback struct {
+		BlockReason string `json:"blockReason"`
+	} `json:"promptFeedback"`
+}
+
+func validateGeminiFinishReason(finishReason, blockReason string) error {
+	if blockReason != "" {
+		return fmt.Errorf("回答被安全策略拦截（%s），本次回答不计入", blockReason)
+	}
+	switch strings.ToUpper(strings.TrimSpace(finishReason)) {
+	case "", "STOP":
+		return nil
+	case "MAX_TOKENS":
+		return errors.New("回答因达到长度上限被截断（MAX_TOKENS），本次回答不计入")
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "IMAGE_SAFETY":
+		return fmt.Errorf("回答未正常完成（%s），本次回答不计入", finishReason)
+	default:
+		return nil
+	}
+}
+
+func consumeGeminiChallengeSSE(reader io.Reader, streamer *streamChunker) (string, error) {
+	var full strings.Builder
+	var lastFinish string
+	br := bufio.NewReaderSize(reader, 16<<10)
+	for {
+		line, err := br.ReadString('\n')
+		if line != "" {
+			trimmed := strings.TrimRight(line, "\r\n")
+			if after, ok := strings.CutPrefix(trimmed, "data:"); ok {
+				payload := strings.TrimSpace(after)
+				if payload != "" && payload != "[DONE]" {
+					var ev geminiChallengePayload
+					if jsonErr := json.Unmarshal([]byte(payload), &ev); jsonErr == nil {
+						if len(ev.Error) > 0 && string(ev.Error) != "null" {
+							if streamer != nil {
+								streamer.Flush()
+							}
+							return "", fmt.Errorf("Gemini 流错误: %s", compactUpstreamError(string(ev.Error)))
+						}
+						if ev.PromptFeedback.BlockReason != "" {
+							if streamer != nil {
+								streamer.Flush()
+							}
+							return "", validateGeminiFinishReason("", ev.PromptFeedback.BlockReason)
+						}
+						if len(ev.Candidates) > 0 {
+							cand := ev.Candidates[0]
+							for _, part := range cand.Content.Parts {
+								if !part.Thought && part.Text != "" {
+									full.WriteString(part.Text)
+									if streamer != nil {
+										streamer.Add(part.Text)
+									}
+								}
+							}
+							if cand.FinishReason != "" {
+								lastFinish = cand.FinishReason
+							}
+						}
+					}
+				}
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				break
+			}
+			if streamer != nil {
+				streamer.Flush()
+			}
+			return full.String(), fmt.Errorf("读取 Gemini 流式响应失败: %w", err)
+		}
+	}
+	if streamer != nil {
+		streamer.Flush()
+	}
+	if finErr := validateGeminiFinishReason(lastFinish, ""); finErr != nil {
+		return "", finErr
+	}
+	return full.String(), nil
+}
+
+func extractGeminiChallengeText(body []byte) (string, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return "", errors.New("Gemini 返回空响应")
+	}
+	// 兼容数组形态（部分网关对非流式 generateContent 返回 JSON 数组）与单对象形态
+	var events []geminiChallengePayload
+	if trimmed[0] == '[' {
+		if err := json.Unmarshal(trimmed, &events); err != nil {
+			return "", fmt.Errorf("解析 Gemini 响应失败: %w", err)
+		}
+	} else {
+		var single geminiChallengePayload
+		if err := json.Unmarshal(trimmed, &single); err != nil {
+			return "", fmt.Errorf("解析 Gemini 响应失败: %w", err)
+		}
+		events = []geminiChallengePayload{single}
+	}
+	var full strings.Builder
+	var lastFinish string
+	for _, ev := range events {
+		if len(ev.Error) > 0 && string(ev.Error) != "null" {
+			return "", fmt.Errorf("Gemini 错误: %s", compactUpstreamError(string(ev.Error)))
+		}
+		if finErr := validateGeminiFinishReason("", ev.PromptFeedback.BlockReason); finErr != nil {
+			return "", finErr
+		}
+		if len(ev.Candidates) > 0 {
+			cand := ev.Candidates[0]
+			for _, part := range cand.Content.Parts {
+				if !part.Thought && part.Text != "" {
+					full.WriteString(part.Text)
+				}
+			}
+			if cand.FinishReason != "" {
+				lastFinish = cand.FinishReason
+			}
+		}
+	}
+	if finErr := validateGeminiFinishReason(lastFinish, ""); finErr != nil {
+		return "", finErr
+	}
+	if strings.TrimSpace(full.String()) == "" {
+		return "", errors.New("Gemini 未返回有效文本")
+	}
+	return full.String(), nil
 }

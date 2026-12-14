@@ -1,32 +1,73 @@
 <template>
   <BaseModal :open="open" :title="t('components.main.modelTrace.title')" @close="$emit('close')">
     <div class="modeltrace-body">
-      <!-- 第一步：选择要检测的模型 -->
+      <!-- 第一步：选择要检测的模型（支持 16 家族切换 + 实时搜索） -->
       <div class="modeltrace-section">
-        <p class="modeltrace-label">
-          {{ t('components.main.modelTrace.selectModel') }}
-          <span class="modeltrace-provider">· {{ providerName }}</span>
-        </p>
+        <div class="modeltrace-header-row">
+          <p class="modeltrace-label">
+            {{ t('components.main.modelTrace.selectModel') }}
+            <span class="modeltrace-provider">· {{ providerName }}</span>
+          </p>
+          <input
+            v-model="searchQuery"
+            type="text"
+            class="modeltrace-search-input"
+            :disabled="verifying"
+            :placeholder="t('components.main.modelTrace.searchPlaceholder')"
+          />
+        </div>
+
+        <!-- 家族筛选条（输入搜索词时自动跨全库检索） -->
+        <div v-if="familyTabs.length > 1" class="modeltrace-family-tabs">
+          <button
+            v-for="fam in familyTabs"
+            :key="fam.id"
+            type="button"
+            :disabled="verifying"
+            :class="['family-tab-pill', { active: !isSearching && selectedFamily === fam.id }]"
+            @click="selectFamily(fam.id)"
+          >
+            {{ fam.label }}
+            <span class="family-tab-count">{{ fam.count }}</span>
+          </button>
+        </div>
+
         <div class="modeltrace-model-grid">
           <button
-            v-for="model in models"
+            v-for="model in filteredModels"
             :key="model.id"
             type="button"
+            :disabled="verifying"
             :class="['modeltrace-model-chip', `family-${model.family}`, { selected: selectedModel === model.id }]"
             @click="selectedModel = model.id"
           >
             {{ model.displayName || model.id }}
           </button>
+          <p v-if="filteredModels.length === 0" class="modeltrace-empty">
+            {{ t('components.main.modelTrace.noModelMatch') }}
+          </p>
+        </div>
+
+        <!-- 可选：实际请求模型名覆盖（用于上游自定义别名，如 deepseek-chat） -->
+        <div class="modeltrace-override-row">
+          <label class="override-label">
+            <span>{{ t('components.main.modelTrace.requestModelLabel') }}</span>
+            <input
+              v-model="customRequestModel"
+              type="text"
+              class="modeltrace-override-input"
+              :disabled="verifying"
+              :placeholder="selectedModel ? `${t('components.main.modelTrace.requestModelDefaultPrefix')}: ${selectedModel}` : t('components.main.modelTrace.requestModelPlaceholder')"
+            />
+          </label>
         </div>
       </div>
-
-
 
       <!-- 实时进度（检测过程中） -->
       <div v-if="verifying && progress" class="modeltrace-progress">
         <div class="progress-steps">
           <div
-            v-for="(step, index) in progressSteps"
+            v-for="step in progressSteps"
             :key="step.key"
             :class="['progress-step', {
               active: step.active,
@@ -95,7 +136,7 @@
               v-for="item in topProbabilities"
               :key="item.model"
               :class="['modeltrace-bar-row', {
-                'is-expected': item.model === result.expectedModel,
+                'is-expected': isExpectedBar(item.model, result.expectedModel),
                 'is-top': item.model === result.topModel
               }]"
             >
@@ -153,7 +194,7 @@ import BaseButton from '../common/BaseButton.vue'
 import BaseModal from '../common/BaseModal.vue'
 import {
   getSupportedModels,
-  verifyProviderModel,
+  verifyProviderModelCustom,
   subscribeProgress,
   subscribeStream,
   type ModelTraceModelOption,
@@ -174,27 +215,92 @@ defineEmits<{ (e: 'close'): void }>()
 const { t } = useI18n()
 
 const models = ref<ModelTraceModelOption[]>([])
+const selectedFamily = ref('all')
+const searchQuery = ref('')
 const selectedModel = ref('')
+const customRequestModel = ref('')
 const verifying = ref(false)
 const result = ref<ModelTraceResult | null>(null)
-// 请求序号：弹窗重开/重试时递增，旧请求的迟到响应按序号丢弃，避免覆盖新结果
 const requestSeq = ref(0)
-// 当前会话的实时进度。归属规则：
-// RPC 调用是阻塞的，前端发起调用时还不知道后端生成的 sessionId，
-// 因此首个事件用 (providerId, expectedModel) 匹配归属，命中后锁定
-// 该 sessionId，后续事件只认这个 sessionId。
 const progress = ref<ModelTraceProgress | null>(null)
 const activeSessionId = ref('')
 const activeRequest = ref<{ providerId: number; expectedModel: string } | null>(null)
 
+const defaultFamilyForPlatform = (platform: string): string => {
+  const p = (platform || '').toLowerCase()
+  if (p === 'codex') return 'gpt'
+  if (p === 'claude' || p === 'claude-code') return 'claude'
+  if (p === 'gemini') return 'gemini'
+  return 'all'
+}
+
+const isSearching = computed(() => searchQuery.value.trim().length > 0)
+
+const familyTabs = computed(() => {
+  const counts = new Map<string, { label: string; count: number }>()
+  for (const m of models.value) {
+    const existing = counts.get(m.family)
+    if (existing) {
+      existing.count += 1
+    } else {
+      counts.set(m.family, { label: m.familyName || m.family.toUpperCase(), count: 1 })
+    }
+  }
+  const tabs: Array<{ id: string; label: string; count: number }> = [
+    { id: 'all', label: t('components.main.modelTrace.allFamilies'), count: models.value.length },
+  ]
+  for (const [id, info] of counts.entries()) {
+    tabs.push({ id, label: info.label, count: info.count })
+  }
+  return tabs
+})
+
+const filteredModels = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (q) {
+    return models.value.filter(
+      (m) =>
+        m.id.toLowerCase().includes(q) ||
+        (m.displayName || '').toLowerCase().includes(q) ||
+        (m.familyName || '').toLowerCase().includes(q) ||
+        m.family.toLowerCase().includes(q),
+    )
+  }
+  if (selectedFamily.value === 'all') {
+    return models.value
+  }
+  return models.value.filter((m) => m.family === selectedFamily.value)
+})
+
+const selectFamily = (famId: string) => {
+  selectedFamily.value = famId
+  if (searchQuery.value) {
+    searchQuery.value = ''
+  }
+}
+
+const normalizeAliasForHighlight = (id: string): string => {
+  const lower = (id || '').trim().toLowerCase().split('/').pop() || ''
+  if (lower === 'gpt-6.1-sol') return 'gpt-6-astra'
+  const noDate = lower.replace(/-202\d{5}$/, '')
+  const claudeMatch = noDate.match(/^(claude-[a-z]+-\d+)-(\d+)$/)
+  if (claudeMatch) {
+    return `${claudeMatch[1]}.${claudeMatch[2]}`
+  }
+  return noDate
+}
+
+const isExpectedBar = (barModelId: string, expectedModelId: string): boolean => {
+  if (!barModelId || !expectedModelId) return false
+  return normalizeAliasForHighlight(barModelId) === normalizeAliasForHighlight(expectedModelId)
+}
+
 const unsubscribeProgress = subscribeProgress((event) => {
-  // 已锁定会话：只认该 sessionId 的事件
   if (activeSessionId.value) {
     if (event.sessionId !== activeSessionId.value) return
     progress.value = event
     return
   }
-  // 未锁定：用请求参数匹配首个事件
   const request = activeRequest.value
   if (!request) return
   if (event.providerId !== request.providerId || event.expectedModel !== request.expectedModel) return
@@ -203,9 +309,6 @@ const unsubscribeProgress = subscribeProgress((event) => {
 })
 onUnmounted(() => unsubscribeProgress())
 
-// ===== 模型实时生成内容 =====
-// 后端以 SSE 流式拉取模型输出并节流推送片段；这里按 sessionId
-// 归属追加并滚动到最新。重试（新挑战）时清空重新展示。
 const streamText = ref('')
 const streamBoxRef = ref<HTMLElement | null>(null)
 
@@ -223,9 +326,8 @@ const unsubscribeStream = subscribeStream((event) => {
   }
 
   streamText.value += event.chunk
-  // 限制展示长度，避免长回答撑爆内存/渲染
-  if (streamText.value.length > 8000) {
-    streamText.value = streamText.value.slice(-8000)
+  if (streamText.value.length > 10000) {
+    streamText.value = streamText.value.slice(-10000)
   }
   requestAnimationFrame(() => {
     const box = streamBoxRef.value
@@ -234,9 +336,6 @@ const unsubscribeStream = subscribeStream((event) => {
 })
 onUnmounted(() => unsubscribeStream())
 
-// 进度步骤条。后端 stage 到展示步骤的映射：
-// 挑战发出只占几毫秒，等待模型生成才是主体——所以 sending 阶段
-// 直接视为"发送"已完成、"生成回答"进行中，长等待期高亮第二步而非卡在第一步。
 const progressSteps = computed(() => {
   if (!progress.value) return []
   const order = ['sending', 'received', 'done'] as const
@@ -245,7 +344,6 @@ const progressSteps = computed(() => {
     received: t('components.main.modelTrace.stepReceived'),
     done: t('components.main.modelTrace.stepDone'),
   }
-  // stage -> 已完成的步骤数：sending(第0步完成,高亮第1步) / received(第1步完成,高亮第2步) / done(全部完成)
   const completedByStage: Record<string, number> = {
     sending: 1,
     retrying: 1,
@@ -262,9 +360,6 @@ const progressSteps = computed(() => {
   }))
 })
 
-// 本地计时器：后端事件只在阶段切换时推送，几十秒的等待期内没有事件，
-// 事件里的 elapsedMs 会一直停在阶段开始时刻。用前端本地时钟自己走秒，
-// 展示时取 max(本地, 后端事件值) 防止倒退。
 const localElapsedMs = ref(0)
 let elapsedTimer: number | null = null
 
@@ -290,23 +385,34 @@ const stopElapsedTimer = () => {
 
 onUnmounted(() => stopElapsedTimer())
 
-// 打开时加载指纹库模型列表
 watch(
   () => props.open,
   async (open) => {
     if (!open) return
-    requestSeq.value += 1 // 使在途旧请求失效
+    requestSeq.value += 1
     result.value = null
     verifying.value = false
     progress.value = null
     activeSessionId.value = ''
     activeRequest.value = null
     streamText.value = ''
+    searchQuery.value = ''
+    customRequestModel.value = ''
     if (models.value.length === 0) {
       try {
         models.value = await getSupportedModels()
       } catch (error) {
         console.error('Failed to load supported models', error)
+      }
+    }
+    const targetFam = defaultFamilyForPlatform(props.platform)
+    const hasTargetFam = targetFam === 'all' || models.value.some((m) => m.family === targetFam)
+    selectedFamily.value = hasTargetFam ? targetFam : 'all'
+    // 若当前选中的模型不属于新平台对应的默认家族，重置选择以防误测跨平台模型
+    if (selectedModel.value && selectedFamily.value !== 'all') {
+      const curr = models.value.find((m) => m.id === selectedModel.value)
+      if (!curr || curr.family !== selectedFamily.value) {
+        selectedModel.value = ''
       }
     }
   },
@@ -335,12 +441,13 @@ const handleVerify = async () => {
   startElapsedTimer()
   const seq = ++requestSeq.value
   try {
-    const response = await verifyProviderModel(
+    const response = await verifyProviderModelCustom(
       props.platform,
       props.providerId,
       selectedModel.value,
+      customRequestModel.value,
     )
-    if (seq !== requestSeq.value) return // 请求已过期（弹窗重开或重新发起），丢弃
+    if (seq !== requestSeq.value) return
     result.value = response
   } catch (error) {
     if (seq !== requestSeq.value) return
@@ -361,7 +468,6 @@ const handleVerify = async () => {
   } finally {
     if (seq === requestSeq.value) {
       verifying.value = false
-      activeRequest.value = null
       stopElapsedTimer()
     }
   }
@@ -372,14 +478,28 @@ const handleVerify = async () => {
 .modeltrace-body {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
+}
+
+.modeltrace-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.modeltrace-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
 }
 
 .modeltrace-label {
   font-size: 13px;
   font-weight: 600;
   color: var(--mac-text, #1f2937);
-  margin: 0 0 8px;
+  margin: 0;
 }
 
 .modeltrace-provider {
@@ -387,10 +507,84 @@ const handleVerify = async () => {
   opacity: 0.7;
 }
 
+.modeltrace-search-input {
+  width: 210px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  background: rgba(15, 23, 42, 0.03);
+  color: var(--mac-text, #1f2937);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.15s ease;
+}
+
+.modeltrace-search-input:focus {
+  border-color: #0a84ff;
+}
+
+:global(html.dark) .modeltrace-search-input {
+  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.modeltrace-family-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.family-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: transparent;
+  color: var(--mac-text, #374151);
+  font-size: 11.5px;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: all 0.15s ease;
+}
+
+.family-tab-pill:hover {
+  opacity: 1;
+  border-color: rgba(15, 23, 42, 0.3);
+}
+
+.family-tab-pill.active {
+  opacity: 1;
+  font-weight: 600;
+  background: rgba(10, 132, 255, 0.12);
+  border-color: rgba(10, 132, 255, 0.45);
+  color: #0a84ff;
+}
+
+.family-tab-count {
+  font-size: 10.5px;
+  opacity: 0.7;
+}
+
+:global(html.dark) .family-tab-pill {
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
 .modeltrace-model-grid {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  max-height: 186px;
+  overflow-y: auto;
+  padding: 2px 2px 4px;
+}
+
+.modeltrace-empty {
+  margin: 8px 0;
+  font-size: 12px;
+  opacity: 0.6;
 }
 
 .modeltrace-model-chip {
@@ -421,9 +615,58 @@ const handleVerify = async () => {
   color: #d97757;
 }
 
+.modeltrace-model-chip.family-gemini.selected {
+  background: rgba(139, 92, 246, 0.14);
+  border-color: #8b5cf6;
+  color: #8b5cf6;
+}
+
+.modeltrace-model-chip.family-deepseek.selected {
+  background: rgba(37, 99, 235, 0.14);
+  border-color: #3b82f6;
+  color: #3b82f6;
+}
+
 :global(html.dark) .modeltrace-model-chip {
   border-color: rgba(255, 255, 255, 0.2);
   background: rgba(255, 255, 255, 0.06);
+}
+
+.modeltrace-override-row {
+  margin-top: 2px;
+}
+
+.override-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--mac-text-secondary, #6b7280);
+}
+
+.override-label > span {
+  white-space: nowrap;
+}
+
+.modeltrace-override-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(15, 23, 42, 0.14);
+  background: rgba(15, 23, 42, 0.02);
+  color: var(--mac-text, #1f2937);
+  font-size: 12px;
+  outline: none;
+}
+
+.modeltrace-override-input:focus {
+  border-color: #0a84ff;
+}
+
+:global(html.dark) .modeltrace-override-input {
+  border-color: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .modeltrace-footer {
@@ -556,118 +799,99 @@ const handleVerify = async () => {
 /* ===== 模型实时生成内容小窗 ===== */
 .stream-box {
   margin-top: 2px;
-  max-height: 88px;
+  max-height: 96px;
   overflow-y: auto;
   padding: 8px 10px;
-  border-radius: 8px;
+  border-radius: 7px;
   background: rgba(15, 23, 42, 0.05);
   border: 1px solid rgba(15, 23, 42, 0.08);
-  font-family: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11.5px;
   line-height: 1.55;
   color: var(--mac-text, #374151);
-  word-break: break-all;
+  word-break: break-word;
   white-space: pre-wrap;
 }
 
 :global(html.dark) .stream-box {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(0, 0, 0, 0.25);
   border-color: rgba(255, 255, 255, 0.1);
 }
 
-.stream-box::-webkit-scrollbar {
-  width: 4px;
-}
-
-.stream-box::-webkit-scrollbar-thumb {
-  background: rgba(15, 23, 42, 0.2);
-  border-radius: 2px;
+.stream-text {
+  opacity: 0.85;
 }
 
 .stream-placeholder {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  color: var(--mac-text-secondary, #6b7280);
-  font-size: 11px;
-  user-select: none;
+  opacity: 0.55;
+  font-family: inherit;
 }
 
 .stream-pulse-dot {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--primary-color, #3b82f6);
-  display: inline-block;
-  animation: stream-pulse 1.4s ease-in-out infinite;
+  background: #0a84ff;
+  animation: stream-blink 1.1s ease-in-out infinite;
 }
 
-@keyframes stream-pulse {
-  0%, 100% {
-    opacity: 0.3;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.15);
-  }
+@keyframes stream-blink {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 1; }
 }
 
+/* ===== 检测结果 ===== */
 .modeltrace-result {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 12px;
 }
 
 .modeltrace-verdict {
   display: flex;
-  gap: 12px;
   align-items: flex-start;
+  gap: 10px;
   padding: 12px 14px;
   border-radius: 10px;
 }
 
 .verdict-match {
-  background: rgba(34, 197, 94, 0.1);
-  border-left: 3px solid #22c55e;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.35);
 }
 
 .verdict-mismatch {
-  background: rgba(239, 68, 68, 0.1);
-  border-left: 3px solid #ef4444;
+  background: rgba(245, 158, 11, 0.12);
+  border: 1px solid rgba(245, 158, 11, 0.4);
 }
 
 .verdict-error {
-  background: rgba(239, 68, 68, 0.08);
-  border-left: 3px solid #f59e0b;
+  background: rgba(239, 68, 68, 0.12);
+  border: 1px solid rgba(239, 68, 68, 0.35);
 }
 
 .verdict-icon {
   font-size: 18px;
+  font-weight: 700;
   line-height: 1.2;
 }
 
 .verdict-match .verdict-icon { color: #16a34a; }
-.verdict-mismatch .verdict-icon { color: #dc2626; }
-.verdict-error .verdict-icon { color: #d97706; }
-
-.verdict-text { flex: 1; }
+.verdict-mismatch .verdict-icon { color: #d97706; }
+.verdict-error .verdict-icon { color: #dc2626; }
 
 .verdict-title {
-  margin: 0 0 2px;
+  margin: 0;
   font-size: 14px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
-.verdict-match .verdict-title { color: #16a34a; }
-.verdict-mismatch .verdict-title { color: #dc2626; }
-.verdict-error .verdict-title { color: #b45309; }
-
 .verdict-detail {
-  margin: 0;
+  margin: 2px 0 0;
   font-size: 12.5px;
-  line-height: 1.5;
-  color: var(--mac-text, #374151);
   opacity: 0.85;
   word-break: break-word;
 }
@@ -675,27 +899,15 @@ const handleVerify = async () => {
 .modeltrace-bars {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .modeltrace-bar-row {
   display: grid;
-  grid-template-columns: 150px 1fr 52px;
+  grid-template-columns: 175px 1fr 56px;
   align-items: center;
   gap: 10px;
   font-size: 12px;
-  padding: 2px 4px;
-  border-radius: 6px;
-}
-
-.modeltrace-bar-row.is-top {
-  background: rgba(10, 132, 255, 0.07);
-}
-
-.modeltrace-bar-row.is-expected .bar-model::after {
-  content: ' ✓';
-  color: #16a34a;
-  font-weight: 700;
 }
 
 .bar-model {
@@ -704,9 +916,18 @@ const handleVerify = async () => {
   white-space: nowrap;
 }
 
+.modeltrace-bar-row.is-top .bar-model {
+  font-weight: 600;
+}
+
+.modeltrace-bar-row.is-expected .bar-model::after {
+  content: ' ★';
+  color: #0a84ff;
+}
+
 .bar-track {
-  height: 10px;
-  border-radius: 5px;
+  height: 8px;
+  border-radius: 999px;
   background: rgba(15, 23, 42, 0.08);
   overflow: hidden;
 }
@@ -717,24 +938,43 @@ const handleVerify = async () => {
 
 .bar-fill {
   height: 100%;
-  border-radius: 5px;
-  transition: width 0.4s ease;
+  border-radius: 999px;
+  transition: width 0.25s ease;
 }
 
-.fill-top { background: #0a84ff; }
-.fill-normal { background: rgba(10, 132, 255, 0.35); }
+.fill-top {
+  background: #0a84ff;
+}
+
+.fill-normal {
+  background: rgba(100, 116, 139, 0.55);
+}
 
 .bar-value {
   text-align: right;
   font-variant-numeric: tabular-nums;
-  opacity: 0.75;
+  opacity: 0.85;
 }
 
 .modeltrace-meta {
   display: flex;
-  gap: 14px;
-  flex-wrap: wrap;
+  gap: 16px;
   font-size: 11.5px;
   opacity: 0.65;
+}
+
+.btn-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.7s linear infinite;
+}
+
+@keyframes spin {
+  to { transform: rotate(360deg); }
 }
 </style>

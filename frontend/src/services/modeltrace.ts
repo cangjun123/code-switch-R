@@ -58,6 +58,19 @@ export const verifyProviderModel = async (
   return Call.ByName(`${SERVICE}.VerifyProviderModel`, platform, providerId, expectedModel)
 }
 
+export const verifyProviderModelCustom = async (
+  platform: string,
+  providerId: number,
+  expectedModel: string,
+  requestModel: string,
+): Promise<ModelTraceResult> => {
+  const trimmed = requestModel.trim()
+  if (!trimmed) {
+    return verifyProviderModel(platform, providerId, expectedModel)
+  }
+  return Call.ByName(`${SERVICE}.VerifyProviderModelCustom`, platform, providerId, expectedModel, trimmed)
+}
+
 /** 鉴伪过程进度事件（modeltrace:progress） */
 export interface ModelTraceProgress {
   sessionId: string
