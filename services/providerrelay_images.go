@@ -60,11 +60,13 @@ func applyOpenAIImagesCORS(c *gin.Context) {
 
 func (prs *ProviderRelayService) openAIImagesProxyHandler(endpoint string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		body, err := io.ReadAll(c.Request.Body)
+		body, err := readHTTPRequestBody(c.Request)
 		if err != nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 			return
 		}
+		peakBodyBytes := len(body)
+		defer maybeReleaseLargePayloadMemory(peakBodyBytes)
 		c.Request.Body = io.NopCloser(bytes.NewReader(body))
 
 		model := extractOpenAIImagesModel(c.Request, body)

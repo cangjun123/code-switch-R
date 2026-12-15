@@ -128,10 +128,28 @@ func TestSlimRequestInlineImagesAndCache(t *testing.T) {
 		t.Fatalf("transparent PNG was modified!")
 	}
 
-	// Second call must hit bounded SHA-256 cache
+	// Second call must hit bounded SHA-256 cache for BOTH the 2 compressed images AND the 1 skipped transparent PNG!
 	_, stats2 := slimRequestInlineImages(rawJSON)
-	if stats2.CacheHits != 2 {
-		t.Fatalf("CacheHits=%d, want 2", stats2.CacheHits)
+	if stats2.CacheHits != 3 {
+		t.Fatalf("CacheHits=%d, want 3 (2 compressed + 1 negative-cached skip)", stats2.CacheHits)
+	}
+}
+
+func TestReadHTTPRequestBodyPreallocatesExactSize(t *testing.T) {
+	payload := bytes.Repeat([]byte("A"), 2*1024*1024+123)
+	req, err := http.NewRequest(http.MethodPost, "http://127.0.0.1/responses", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := readHTTPRequestBody(req)
+	if err != nil {
+		t.Fatalf("readHTTPRequestBody: %v", err)
+	}
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("length mismatch: got %d, want %d", len(got), len(payload))
+	}
+	if cap(got) > len(payload)+bytes.MinRead*2 {
+		t.Fatalf("unexpected buffer doubling: len=%d cap=%d", len(got), cap(got))
 	}
 }
 
@@ -150,7 +168,6 @@ func TestMaybeGzipUpstreamBody(t *testing.T) {
 		t.Fatalf("roundtrip mismatch: err=%v", err)
 	}
 }
-
 
 func TestPostCodexResponsesRequestGzipAndFallback(t *testing.T) {
 	var gotEncoding string

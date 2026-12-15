@@ -12,13 +12,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
 	"sync"
+	"time"
 )
 
 //go:embed shared_detector.bin.gz
@@ -232,10 +234,16 @@ type Bank struct {
 	options    []ModelOption
 }
 
+const bankIdleUnloadTTL = 10 * time.Minute
+
 var (
-	bankOnce sync.Once
-	bankInst *Bank
-	bankErr  error
+	modelsOnce    sync.Once
+	cachedOptions []ModelOption
+	modelsLoadErr error
+
+	bankMu        sync.Mutex
+	bankInst      *Bank
+	bankIdleTimer *time.Timer
 )
 
 // explicitModelAliases 将常见上游 API 模型名映射到 Dubias 参考库中的规范模型 ID。
@@ -279,23 +287,75 @@ var (
 	reClaudeHyphenVer = regexp.MustCompile(`^(claude-[a-z]+-\d+)-(\d+)$`)
 )
 
-// LoadBank 解压并解析内置的多家族指纹检测器（进程内单例）。
-func LoadBank() (*Bank, error) {
-	bankOnce.Do(func() {
-		zr, err := gzip.NewReader(bytes.NewReader(detectorFileGZ))
-		if err != nil {
-			bankErr = fmt.Errorf("解压指纹库失败: %w", err)
+// SupportedModels 仅解析轻量级 models.json 元数据（~18 KiB），不解压 6.88 MiB 浮点检测器矩阵，
+// 避免仅打开 Web 管理面板或查看模型列表时常驻占用 ~40 MiB 物理内存。
+func SupportedModels() ([]ModelOption, error) {
+	modelsOnce.Do(func() {
+		var meta struct {
+			Models []BankModel `json:"models"`
+		}
+		if err := json.Unmarshal(detectorModelsJSON, &meta); err != nil {
+			modelsLoadErr = fmt.Errorf("解析模型元数据失败: %w", err)
 			return
 		}
-		rawBytes, err := io.ReadAll(zr)
-		_ = zr.Close()
-		if err != nil {
-			bankErr = fmt.Errorf("读取指纹库失败: %w", err)
+		if len(meta.Models) == 0 {
+			modelsLoadErr = errors.New("模型元数据为空")
 			return
 		}
-		bankInst, bankErr = decodeBank(rawBytes, detectorModelsJSON)
+		cachedOptions = buildSortedOptions(meta.Models)
 	})
-	return bankInst, bankErr
+	if modelsLoadErr != nil {
+		return nil, modelsLoadErr
+	}
+	out := make([]ModelOption, len(cachedOptions))
+	copy(out, cachedOptions)
+	return out, nil
+}
+
+// LoadBank 按需解压并解析内置的多家族指纹检测器，并在空闲 10 分钟后自动卸载权重矩阵回收物理内存。
+func LoadBank() (*Bank, error) {
+	bankMu.Lock()
+	defer bankMu.Unlock()
+
+	if bankInst != nil {
+		resetBankIdleTimerLocked()
+		return bankInst, nil
+	}
+
+	zr, err := gzip.NewReader(bytes.NewReader(detectorFileGZ))
+	if err != nil {
+		return nil, fmt.Errorf("解压指纹库失败: %w", err)
+	}
+	buf := bytes.NewBuffer(make([]byte, 0, 7*1024*1024))
+	_, err = buf.ReadFrom(zr)
+	_ = zr.Close()
+	if err != nil {
+		return nil, fmt.Errorf("读取指纹库失败: %w", err)
+	}
+	b, err := decodeBank(buf.Bytes(), detectorModelsJSON)
+	if err != nil {
+		return nil, err
+	}
+	bankInst = b
+	resetBankIdleTimerLocked()
+	return bankInst, nil
+}
+
+func resetBankIdleTimerLocked() {
+	if bankIdleTimer != nil {
+		bankIdleTimer.Stop()
+	}
+	bankIdleTimer = time.AfterFunc(bankIdleUnloadTTL, func() {
+		bankMu.Lock()
+		hadBank := bankInst != nil
+		bankInst = nil
+		bankIdleTimer = nil
+		bankMu.Unlock()
+		if hadBank {
+			runtime.GC()
+			debug.FreeOSMemory()
+		}
+	})
 }
 
 func decodeBank(data, modelsRaw []byte) (*Bank, error) {

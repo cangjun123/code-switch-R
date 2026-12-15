@@ -622,15 +622,21 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 	return func(c *gin.Context) {
 		trace := codexTraceFromContext(c.Request.Context())
 		var bodyBytes []byte
+		var peakBodyBytes int
 		if c.Request.Body != nil {
-			data, err := io.ReadAll(c.Request.Body)
+			data, err := readHTTPRequestBody(c.Request)
 			if err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 				return
 			}
 			bodyBytes = data
+			peakBodyBytes = len(bodyBytes)
 			c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		}
+		defer func() {
+			bodyBytes = nil
+			maybeReleaseLargePayloadMemory(peakBodyBytes)
+		}()
 		trace.setBodyBytes(int64(len(bodyBytes)))
 		trace.mark("body_read_done")
 		if len(bodyBytes) >= 300*1024 && (kind == ProviderKindCodex || kind == ProviderKindClaude) {
@@ -4375,15 +4381,21 @@ func (prs *ProviderRelayService) geminiProxyHandler(apiVersion string) gin.Handl
 
 		// 读取请求体
 		var bodyBytes []byte
+		var peakBodyBytes int
 		if c.Request.Body != nil {
-			data, err := io.ReadAll(c.Request.Body)
+			data, err := readHTTPRequestBody(c.Request)
 			if err != nil {
 				writeGeminiError(c, http.StatusBadRequest, "invalid request body")
 				return
 			}
 			bodyBytes = data
+			peakBodyBytes = len(bodyBytes)
 			c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		}
+		defer func() {
+			bodyBytes = nil
+			maybeReleaseLargePayloadMemory(peakBodyBytes)
+		}()
 
 		// 判断是否为流式请求
 		isStream := strings.Contains(endpoint, ":streamGenerateContent") || strings.Contains(query, "alt=sse")
@@ -5087,15 +5099,21 @@ func (prs *ProviderRelayService) customCliProxyHandler() gin.HandlerFunc {
 
 		// 读取请求体
 		var bodyBytes []byte
+		var peakBodyBytes int
 		if c.Request.Body != nil {
-			data, err := io.ReadAll(c.Request.Body)
+			data, err := readHTTPRequestBody(c.Request)
 			if err != nil {
 				c.JSON(http.StatusBadRequest, gin.H{"error": "invalid request body"})
 				return
 			}
 			bodyBytes = data
+			peakBodyBytes = len(bodyBytes)
 			c.Request.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		}
+		defer func() {
+			bodyBytes = nil
+			maybeReleaseLargePayloadMemory(peakBodyBytes)
+		}()
 
 		isStream := gjson.GetBytes(bodyBytes, "stream").Bool()
 		requestedModel := gjson.GetBytes(bodyBytes, "model").String()

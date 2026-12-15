@@ -12,8 +12,14 @@ import (
 	"image/draw"
 	"image/jpeg"
 	"image/png"
+	"io"
+	"net/http"
+	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 )
 
 type upstreamGzipCtxKey struct{}
@@ -52,20 +58,79 @@ func hasHeaderCaseInsensitive(headers map[string]string, target string) bool {
 	return false
 }
 
-// maybeGzipUpstreamBody compresses body using gzip BestSpeed if body >= 16KiB
+var gzipBestSpeedPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+// readHTTPRequestBody reads r.Body with exact pre-allocation when ContentLength
+// is known (adding bytes.MinRead slack so bytes.Buffer.ReadFrom does not double
+// the slice on final EOF read), saving ~80 MiB peak heap on 32 MiB requests.
+func readHTTPRequestBody(r *http.Request) ([]byte, error) {
+	if r == nil || r.Body == nil {
+		return nil, nil
+	}
+	if cl := r.ContentLength; cl > 0 && cl <= 128*1024*1024 {
+		buf := bytes.NewBuffer(make([]byte, 0, int(cl)+bytes.MinRead))
+		if _, err := buf.ReadFrom(r.Body); err != nil {
+			return nil, err
+		}
+		return buf.Bytes(), nil
+	}
+	return io.ReadAll(r.Body)
+}
+
+var lastLargeMemoryReleaseNano atomic.Int64
+
+// maybeReleaseLargePayloadMemory proactively returns free heap spans back to the OS
+// after handling multi-megabyte (>= 6 MiB) inline-image requests on low-RAM hosts.
+func maybeReleaseLargePayloadMemory(peakBodyBytes int) {
+	if peakBodyBytes < 6*1024*1024 {
+		return
+	}
+	now := time.Now().UnixNano()
+	prev := lastLargeMemoryReleaseNano.Load()
+	if now-prev < int64(3*time.Second) {
+		return
+	}
+	if !lastLargeMemoryReleaseNano.CompareAndSwap(prev, now) {
+		return
+	}
+	go func() {
+		runtime.GC()
+		debug.FreeOSMemory()
+	}()
+}
+
+// maybeGzipUpstreamBody compresses body using pooled gzip BestSpeed if body >= 16KiB
 // and compression saves at least 8%. Returns compressed slice and true on success.
 func maybeGzipUpstreamBody(body []byte) ([]byte, bool) {
 	if len(body) < 16*1024 {
 		return body, false
 	}
 	var buf bytes.Buffer
-	buf.Grow(len(body) / 2)
-	zw, err := gzip.NewWriterLevel(&buf, gzip.BestSpeed)
-	if err != nil {
-		return body, false
+	if len(body) >= 2*1024*1024 {
+		buf.Grow(len(body)*3/4 + 512)
+	} else {
+		buf.Grow(len(body)/2 + 256)
 	}
+	zw, _ := gzipBestSpeedPool.Get().(*gzip.Writer)
+	if zw == nil {
+		var err error
+		zw, err = gzip.NewWriterLevel(&buf, gzip.BestSpeed)
+		if err != nil {
+			return body, false
+		}
+	} else {
+		zw.Reset(&buf)
+	}
+	defer func() {
+		zw.Reset(io.Discard)
+		gzipBestSpeedPool.Put(zw)
+	}()
 	if _, err := zw.Write(body); err != nil {
-		_ = zw.Close()
 		return body, false
 	}
 	if err := zw.Close(); err != nil {
@@ -94,6 +159,7 @@ type inlineImageSpan struct {
 type slimCacheEntry struct {
 	key     string
 	dataURI []byte
+	skip    bool
 }
 
 type boundedSlimCache struct {
@@ -105,23 +171,22 @@ type boundedSlimCache struct {
 }
 
 var defaultSlimImageCache = &boundedSlimCache{
-	maxEntries: 48,
-	maxBytes:   20 * 1024 * 1024, // 20 MiB bounded cache
+	maxEntries: 160,              // Supports negative-cache (skip) entries for 50+ image conversations
+	maxBytes:   10 * 1024 * 1024, // 10 MiB bounded compressed-URI cache
 }
 
-func (c *boundedSlimCache) get(key string) ([]byte, bool) {
+func (c *boundedSlimCache) get(key string) ([]byte, bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	for i, e := range c.entries {
 		if e.key == key {
-			// Move to end (MRU)
 			if i != len(c.entries)-1 {
 				c.entries = append(append(c.entries[:i], c.entries[i+1:]...), e)
 			}
-			return e.dataURI, true
+			return e.dataURI, e.skip, true
 		}
 	}
-	return nil, false
+	return nil, false, false
 }
 
 func (c *boundedSlimCache) put(key string, val []byte) {
@@ -146,6 +211,25 @@ func (c *boundedSlimCache) put(key string, val []byte) {
 	}
 	c.entries = append(c.entries, slimCacheEntry{key: key, dataURI: copied})
 	c.totalBytes += len(copied)
+}
+
+// putSkip caches a 0-byte negative sentinel so transparent PNGs or already-compact
+// images in multi-turn conversations are never base64-decoded / RGBA-decoded again.
+func (c *boundedSlimCache) putSkip(key string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for i, e := range c.entries {
+		if e.key == key {
+			c.totalBytes -= len(e.dataURI)
+			c.entries = append(c.entries[:i], c.entries[i+1:]...)
+			break
+		}
+	}
+	for len(c.entries) >= c.maxEntries && len(c.entries) > 0 {
+		c.totalBytes -= len(c.entries[0].dataURI)
+		c.entries = c.entries[1:]
+	}
+	c.entries = append(c.entries, slimCacheEntry{key: key, skip: true})
 }
 
 var dataImagePrefix = []byte(`"data:image/`)
@@ -198,7 +282,11 @@ func slimRequestInlineImages(body []byte) ([]byte, PayloadSlimStats) {
 
 		sum := sha256.Sum256(b64Slice)
 		cacheKey := tierTag + ":" + hex.EncodeToString(sum[:16])
-		if cachedURI, ok := defaultSlimImageCache.get(cacheKey); ok {
+		if cachedURI, skip, ok := defaultSlimImageCache.get(cacheKey); ok {
+			if skip {
+				stats.CacheHits++
+				continue
+			}
 			if len(cachedURI) < (sp.uriEnd-sp.uriStart)*82/100 {
 				replacements[i] = cachedURI
 				anyReplaced = true
@@ -210,9 +298,11 @@ func slimRequestInlineImages(body []byte) ([]byte, PayloadSlimStats) {
 
 		newURI, ok := transcodeInlineImage(b64Slice, sp.mimeSub, minRawBytes, maxEdge, quality)
 		if !ok {
+			defaultSlimImageCache.putSkip(cacheKey)
 			continue
 		}
 		if len(newURI) >= (sp.uriEnd-sp.uriStart)*82/100 {
+			defaultSlimImageCache.putSkip(cacheKey)
 			continue
 		}
 		defaultSlimImageCache.put(cacheKey, newURI)
@@ -406,6 +496,11 @@ func transcodeInlineImage(b64Slice []byte, mimeSub string, minRawBytes int, maxE
 			return nil, false
 		}
 	} else {
+		if len(raw) <= 450*1024 {
+			if cfg, cfgErr := jpeg.DecodeConfig(bytes.NewReader(raw)); cfgErr == nil && cfg.Width <= maxEdge && cfg.Height <= maxEdge {
+				return nil, false
+			}
+		}
 		img, err = jpeg.Decode(bytes.NewReader(raw))
 		if err != nil {
 			return nil, false
