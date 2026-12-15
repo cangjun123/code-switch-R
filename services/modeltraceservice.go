@@ -61,13 +61,12 @@ type ModelTraceModelOption struct {
 	FamilyName  string `json:"familyName"`
 }
 
-// GetSupportedModels 返回指纹库覆盖的模型列表
+// GetSupportedModels 返回指纹库覆盖的模型列表（仅读取轻量元数据，不加载大体积浮点权重）
 func (mts *ModelTraceService) GetSupportedModels() ([]ModelTraceModelOption, error) {
-	bank, err := modeltrace.LoadBank()
+	options, err := modeltrace.SupportedModels()
 	if err != nil {
 		return nil, err
 	}
-	options := bank.SupportedModels()
 	result := make([]ModelTraceModelOption, 0, len(options))
 	for _, option := range options {
 		result = append(result, ModelTraceModelOption(option))
