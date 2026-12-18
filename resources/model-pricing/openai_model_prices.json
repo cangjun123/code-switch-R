@@ -8,6 +8,15 @@
     "gpt-5.6-luna": { "input": "1", "cachedInput": "0.1", "output": "6", "reasoningOutput": "6" },
     "gpt-5.6-terra": { "input": "2.5", "cachedInput": "0.25", "output": "15", "reasoningOutput": "15" },
     "gpt-5.6-sol": { "input": "5", "cachedInput": "0.5", "output": "30", "reasoningOutput": "30" },
-    "gpt-6-astra": { "input": "10", "cachedInput": "1", "output": "50", "reasoningOutput": "50" }
+    "gpt-6-astra": { "input": "10", "cachedInput": "1", "output": "50", "reasoningOutput": "50" },
+    "gpt-6-luna": { "input": "1", "cachedInput": "0.1", "output": "6", "reasoningOutput": "6" },
+    "gpt-6.1-luna": { "input": "1", "cachedInput": "0.1", "output": "6", "reasoningOutput": "6" },
+    "gpt-6-terra": { "input": "2.5", "cachedInput": "0.25", "output": "15", "reasoningOutput": "15" },
+    "gpt-6.1-terra": { "input": "2.5", "cachedInput": "0.25", "output": "15", "reasoningOutput": "15" },
+    "gpt-6-sol": { "input": "5", "cachedInput": "0.5", "output": "30", "reasoningOutput": "30" },
+    "gpt-6.1-sol": { "input": "5", "cachedInput": "0.5", "output": "30", "reasoningOutput": "30" },
+    "gpt-6.2-sol": { "input": "5", "cachedInput": "0.5", "output": "30", "reasoningOutput": "30" },
+    "gpt-6.2-astra": { "input": "10", "cachedInput": "1", "output": "50", "reasoningOutput": "50" },
+    "gpt-6.3-astra": { "input": "10", "cachedInput": "1", "output": "50", "reasoningOutput": "50" }
   }
 }

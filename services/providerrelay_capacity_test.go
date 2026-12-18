@@ -187,6 +187,7 @@ func TestPostCodexResponsesCapacityPreflightDetectsNonStreamingJSON(t *testing.T
 		[]byte(`{"model":"gpt-5-codex","stream":false}`),
 		false,
 		"capacity-json",
+		"gpt-5-codex",
 		nil,
 	)
 	if resp != nil {
@@ -218,6 +219,7 @@ func TestPostCodexResponsesCapacityPreflightPassesOtherFailuresByteExact(t *test
 		[]byte(`{"model":"gpt-5-codex","stream":true}`),
 		true,
 		"non-capacity-failure",
+		"gpt-5-codex",
 		nil,
 	)
 	if err != nil {
@@ -249,6 +251,7 @@ func TestPostCodexResponsesCapacityPreflightStopsAtFirstOutput(t *testing.T) {
 		[]byte(`{"model":"gpt-5-codex","stream":true}`),
 		true,
 		"capacity-after-output",
+		"gpt-5-codex",
 		nil,
 	)
 	if err != nil {
@@ -455,19 +458,17 @@ func TestCodexCapacityResponseCountsTowardFixedBlacklist(t *testing.T) {
 		t.Fatalf("SaveProviders: %v", err)
 	}
 
-	recorder := performCodexNamespaceTestRequest(
-		t,
-		relay,
-		[]byte(`{"model":"gpt-5-codex","stream":true,"input":"hi"}`),
-	)
-	if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "after blacklist") {
-		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
-	}
-	if capacityCalls.Load() != 2 || successCalls.Load() != 1 {
-		t.Fatalf("upstream calls capacity=%d success=%d, want 2/1", capacityCalls.Load(), successCalls.Load())
-	}
-	if blacklisted, _ := relay.blacklistService.IsBlacklisted(ProviderKindCodex, capacityProvider); !blacklisted {
-		t.Fatal("capacity provider was not blacklisted after reaching the failure threshold")
+	for request := int32(1); request <= 2; request++ {
+		recorder := performCodexNamespaceTestRequest(t, relay, []byte(`{"model":"gpt-5-codex","stream":true,"input":"hi"}`))
+		if recorder.Code != http.StatusOK || !strings.Contains(recorder.Body.String(), "after blacklist") {
+			t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+		}
+		if capacityCalls.Load() != request || successCalls.Load() != request {
+			t.Fatalf("request %d: upstream calls capacity=%d success=%d", request, capacityCalls.Load(), successCalls.Load())
+		}
+		if blacklisted, _ := relay.blacklistService.IsBlacklisted(ProviderKindCodex, capacityProvider); blacklisted != (request == 2) {
+			t.Fatalf("request %d: blacklisted=%t, threshold=2", request, blacklisted)
+		}
 	}
 }
 

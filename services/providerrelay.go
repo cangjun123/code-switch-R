@@ -88,6 +88,117 @@ func codexStreamLacksTerminalEvent(observation *codexResponseObservation, kind, 
 	return true
 }
 
+type codexModelSubstitutedError struct {
+	RequestedModel string
+	ResponseModel  string
+	LimitName      string
+	StatusCode     int
+}
+
+func (err *codexModelSubstitutedError) Error() string {
+	return fmt.Sprintf("codex model substituted: requested=%q response=%q limit_name=%q", err.RequestedModel, err.ResponseModel, err.LimitName)
+}
+
+func codexModelBaseName(name string) string {
+	return strings.ToLower(strings.TrimSpace(name[strings.LastIndexByte(name, '/')+1:]))
+}
+
+func isCodexReserveLimit(name string) bool {
+	switch codexModelBaseName(name) {
+	case "luna_reserve", "gpt-reserve":
+		return true
+	}
+	return false
+}
+
+func isCodexSilentModelDowngrade(effectiveModel, responseModel, limitName string) bool {
+	requested := codexModelBaseName(effectiveModel)
+	if requested == "" {
+		return false
+	}
+	if !strings.Contains(requested, "luna") && !strings.Contains(requested, "reserve") && isCodexReserveLimit(limitName) {
+		return true
+	}
+	actual := codexModelBaseName(responseModel)
+	if actual == "" {
+		return false
+	}
+	switch {
+	case strings.Contains(requested, "astra"):
+		return !strings.Contains(actual, "astra")
+	case strings.Contains(requested, "sol"):
+		return !strings.Contains(actual, "sol") && !strings.Contains(actual, "astra")
+	case strings.Contains(requested, "terra"):
+		return strings.Contains(actual, "luna") || strings.Contains(actual, "mini")
+	case strings.HasPrefix(requested, "gpt-") && !strings.Contains(requested, "luna") && !strings.Contains(requested, "mini"):
+		return strings.Contains(actual, "luna") || strings.Contains(actual, "-mini")
+	}
+	return false
+}
+
+// SSE 中模型与限流池可能分属不同元数据帧。保留上次看到的值，优先记录命中的备用池。
+func (m *codexModelSubstitutedError) inspect(payload []byte) bool {
+	if m.RequestedModel == "" {
+		return false
+	}
+	for _, path := range []string{"response.model", "model"} {
+		value := gjson.GetBytes(payload, path)
+		if value.Type == gjson.String && strings.TrimSpace(value.Str) != "" {
+			m.ResponseModel = strings.TrimSpace(value.Str)
+			break
+		}
+	}
+	for _, path := range []string{"rate_limits", "response.rate_limits"} {
+		for _, limit := range gjson.GetBytes(payload, path).Array() {
+			value := limit.Get("limit_name")
+			if value.Type != gjson.String || value.Str == "" {
+				continue
+			}
+			if m.LimitName == "" || isCodexReserveLimit(value.Str) {
+				m.LimitName = value.Str
+			}
+		}
+	}
+	return isCodexSilentModelDowngrade(m.RequestedModel, m.ResponseModel, m.LimitName)
+}
+
+func recordCodexPreflightFailure(log *ReqeustLog, err error) bool {
+	var subErr *codexModelSubstitutedError
+	var capacityErr *codexProviderCapacityError
+	switch {
+	case errors.As(err, &subErr):
+		log.IsDegraded = true
+		log.ResponseModel = subErr.ResponseModel
+		log.HttpCode = subErr.StatusCode
+	case errors.As(err, &capacityErr):
+		log.HttpCode = capacityErr.StatusCode
+	default:
+		return false
+	}
+	setRequestLogError(log, err.Error())
+	return true
+}
+
+type upstreamHTTPStatusError struct {
+	status  int
+	message string
+}
+
+func (err *upstreamHTTPStatusError) Error() string {
+	if err.message == "" {
+		return fmt.Sprintf("upstream status %d", err.status)
+	}
+	return fmt.Sprintf("upstream status %d: %s", err.status, err.message)
+}
+
+func shouldSkipProviderRetry(err error) bool {
+	var capacityErr *codexProviderCapacityError
+	var subErr *codexModelSubstitutedError
+	var statusErr *upstreamHTTPStatusError
+	return errors.As(err, &capacityErr) || errors.As(err, &subErr) ||
+		(errors.As(err, &statusErr) && statusErr.status == http.StatusTooManyRequests)
+}
+
 type codexProviderCapacityError struct {
 	Code       string
 	Message    string
@@ -766,14 +877,7 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 
 			active = append(active, provider)
 		}
-		active = prs.preferCodexStickyProvider(
-			codexSessionRequest,
-			active,
-			providers,
-			requestedModel,
-			endpoint,
-			codexNamespaceConflict,
-		)
+		active = prs.preferCodexStickyProvider(codexSessionRequest, active)
 
 		if len(active) == 0 {
 			if requestedModel != "" {
@@ -962,6 +1066,10 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 						// 记录失败次数（可能触发拉黑）
 						if err := prs.blacklistService.RecordFailure(kind, provider.Name); err != nil {
 							fmt.Printf("[ERROR] 记录失败到黑名单失败: %v\n", err)
+						}
+
+						if shouldSkipProviderRetry(err) {
+							break
 						}
 
 						// 检查是否刚被拉黑
@@ -1438,6 +1546,7 @@ func (prs *ProviderRelayService) forwardRequest(
 			bodyBytes,
 			isStream,
 			provider.Name,
+			model,
 			historyAttempt,
 		)
 	} else {
@@ -1454,11 +1563,8 @@ func (prs *ProviderRelayService) forwardRequest(
 	// 无论成功失败，先尝试记录 HttpCode
 	if resp != nil {
 		requestLog.HttpCode = resp.StatusCode()
-	} else {
-		var capacityErr *codexProviderCapacityError
-		if errors.As(err, &capacityErr) {
-			requestLog.HttpCode = capacityErr.StatusCode
-		}
+	} else if recordCodexPreflightFailure(requestLog, err) {
+		return false, err
 	}
 
 	// OpenAI-compatible providers can report model capacity in an HTTP 200
@@ -1505,10 +1611,13 @@ func (prs *ProviderRelayService) forwardRequest(
 				if kind == ProviderKindCodex {
 					CodexParseTokenUsageFromResponse(resp.String(), requestLog)
 				}
-				return false, fmt.Errorf("upstream status %d: %s", resp.StatusCode(), upstreamBody)
+				return false, &upstreamHTTPStatusError{status: resp.StatusCode(), message: upstreamBody}
 			}
 		}
 		setRequestLogError(requestLog, err.Error())
+		if requestLog.HttpCode == http.StatusTooManyRequests {
+			return false, &upstreamHTTPStatusError{status: requestLog.HttpCode, message: err.Error()}
+		}
 		return false, err
 	}
 
@@ -1553,10 +1662,10 @@ func (prs *ProviderRelayService) forwardRequest(
 			if kind == ProviderKindCodex {
 				CodexParseTokenUsageFromResponse(resp.String(), requestLog)
 			}
-			return false, fmt.Errorf("upstream status %d: %s", status, errMsg)
+			return false, &upstreamHTTPStatusError{status: status, message: errMsg}
 		}
 		setRequestLogError(requestLog, fmt.Sprintf("upstream status %d", status))
-		return false, fmt.Errorf("upstream status %d", status)
+		return false, &upstreamHTTPStatusError{status: status}
 	}
 
 	responseObservation := codexResponseObservation{}
@@ -1680,10 +1789,10 @@ func (prs *ProviderRelayService) forwardRequest(
 		if kind == ProviderKindCodex {
 			CodexParseTokenUsageFromResponse(resp.String(), requestLog)
 		}
-		return false, fmt.Errorf("upstream status %d: %s", status, upstreamBody)
+		return false, &upstreamHTTPStatusError{status: status, message: upstreamBody}
 	}
 	setRequestLogError(requestLog, fmt.Sprintf("upstream status %d", status))
-	return false, fmt.Errorf("upstream status %d", status)
+	return false, &upstreamHTTPStatusError{status: status}
 }
 
 // isUnsupportedEndpointStatus 上游表示"该接口不存在/不支持"的状态码
@@ -1988,10 +2097,59 @@ type codexHistorySanitizeCacheEntry struct {
 	plan     *codexProviderHistorySanitizePlan
 }
 
-func (prs *ProviderRelayService) postCodexResponsesRequestWithHistoryFallback(
+func (prs *ProviderRelayService) postCodexResponsesRequestWithCapacityPreflight(
 	ctx context.Context,
 	targetURL string,
 	query map[string]string,
+	headers map[string]string,
+	body []byte,
+	isStream bool,
+	providerName, effectiveModel string,
+	attempt *codexHistoryAttempt,
+) (*xrequest.Response, error) {
+	// 每次上游发送都先检查容量与模型，避免历史或 namespace 兼容逻辑在同一渠道重发。
+	post := func(headers map[string]string, body []byte) (*xrequest.Response, error) {
+		resp, err := prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
+		if err != nil || resp == nil {
+			return resp, err
+		}
+		err = codexResponsePreflightFailure(ctx, resp, isStream, providerName, effectiveModel, prs.appSettings.CodexCapacityPreflightMaxWait())
+		if err == nil {
+			return resp, nil
+		}
+		var capacityErr *codexProviderCapacityError
+		var subErr *codexModelSubstitutedError
+		if errors.As(err, &capacityErr) {
+			logCodexCapacityFailure(providerName, capacityErr)
+		} else if errors.As(err, &subErr) {
+			fmt.Printf(
+				"[Codex Relay] provider=%s semantic_failure=model_substituted requested=%s response=%s limit_name=%s status=%d\n",
+				providerName,
+				subErr.RequestedModel,
+				subErr.ResponseModel,
+				subErr.LimitName,
+				subErr.StatusCode,
+			)
+		} else {
+			return resp, err
+		}
+		if resp.RawResponse != nil && resp.RawResponse.Body != nil {
+			_ = resp.RawResponse.Body.Close()
+		}
+		return nil, err
+	}
+	if !isResponsesTargetURL(targetURL) {
+		return post(headers, body)
+	}
+	return prs.postCodexResponsesRequestWithHistoryFallback(ctx, targetURL, post, headers, body, isStream, providerName, attempt)
+}
+
+type codexPreflightPost func(headers map[string]string, body []byte) (*xrequest.Response, error)
+
+func (prs *ProviderRelayService) postCodexResponsesRequestWithHistoryFallback(
+	ctx context.Context,
+	targetURL string,
+	post codexPreflightPost,
 	headers map[string]string,
 	body []byte,
 	isStream bool,
@@ -2012,15 +2170,14 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithHistoryFallback(
 
 	resp, err := prs.postCodexResponsesRequestWithProviderHistoryFallback(
 		ctx,
-		targetURL,
-		query,
+		post,
 		headers,
 		body,
 		isStream,
 		providerName,
 		attempt,
 	)
-	if err != nil || resp == nil || namespaceStripped || !canStripInputNamespaces {
+	if err != nil || resp == nil || resp.StatusCode() == http.StatusTooManyRequests || namespaceStripped || !canStripInputNamespaces {
 		return resp, err
 	}
 	retryNamespace, inspectErr := codexResponseNeedsInputNamespaceFallback(ctx, resp, isStream, providerName)
@@ -2039,8 +2196,7 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithHistoryFallback(
 	logCodexInputNamespaceSanitize(providerName, "retry", removableNamespaces)
 	return prs.postCodexResponsesRequestWithProviderHistoryFallback(
 		ctx,
-		targetURL,
-		query,
+		post,
 		retryHeaders,
 		strippedBody,
 		isStream,
@@ -2049,56 +2205,9 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithHistoryFallback(
 	)
 }
 
-func (prs *ProviderRelayService) postCodexResponsesRequestWithCapacityPreflight(
-	ctx context.Context,
-	targetURL string,
-	query map[string]string,
-	headers map[string]string,
-	body []byte,
-	isStream bool,
-	providerName string,
-	attempt *codexHistoryAttempt,
-) (*xrequest.Response, error) {
-	var resp *xrequest.Response
-	var err error
-	if isResponsesTargetURL(targetURL) {
-		resp, err = prs.postCodexResponsesRequestWithHistoryFallback(
-			ctx,
-			targetURL,
-			query,
-			headers,
-			body,
-			isStream,
-			providerName,
-			attempt,
-		)
-	} else {
-		// Chat Completions has no Responses history compatibility layer, but
-		// still needs the same semantic capacity inspection below.
-		resp, err = prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
-	}
-	if err != nil || resp == nil {
-		return resp, err
-	}
-
-	capacityErr, inspectErr := codexResponseCapacityFailure(ctx, resp, isStream, providerName, prs.appSettings.CodexCapacityPreflightMaxWait())
-	if inspectErr != nil {
-		return resp, inspectErr
-	}
-	if capacityErr == nil {
-		return resp, nil
-	}
-	if resp.RawResponse != nil && resp.RawResponse.Body != nil {
-		_ = resp.RawResponse.Body.Close()
-	}
-	logCodexCapacityFailure(providerName, capacityErr)
-	return nil, capacityErr
-}
-
 func (prs *ProviderRelayService) postCodexResponsesRequestWithProviderHistoryFallback(
 	ctx context.Context,
-	targetURL string,
-	query map[string]string,
+	post codexPreflightPost,
 	headers map[string]string,
 	body []byte,
 	isStream bool,
@@ -2106,20 +2215,20 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithProviderHistoryFal
 	attempt *codexHistoryAttempt,
 ) (*xrequest.Response, error) {
 	if attempt != nil && (attempt.preSanitized || !attempt.inspectEmpty) {
-		return prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
+		return post(headers, body)
 	}
 	currentPlan, sanitizeErr := buildCodexProviderHistorySanitizePlan(body)
 	if sanitizeErr != nil {
 		fmt.Printf("[WARN] Provider %s Codex 跨供应商历史检查失败，继续使用原请求: %v\n", providerName, sanitizeErr)
-		return prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
+		return post(headers, body)
 	}
 	sanitizedBody, stats, sanitizeErr := sanitizeCodexProviderBoundHistoryWithPlan(body, currentPlan)
 	if sanitizeErr != nil {
 		fmt.Printf("[WARN] Provider %s Codex 跨供应商历史清理失败，继续使用原请求: %v\n", providerName, sanitizeErr)
-		return prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
+		return post(headers, body)
 	}
 	if stats.Total() == 0 {
-		return prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
+		return post(headers, body)
 	}
 
 	cacheKey := codexHistorySanitizeCacheKey(providerName, body)
@@ -2131,18 +2240,18 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithProviderHistoryFal
 			} else if cachedStats.Total() > 0 {
 				sanitizedHeaders, removedHeaders := sanitizeCodexProviderBoundHeaders(headers)
 				logCodexHistorySanitize(providerName, "cached", "", cachedStats, removedHeaders)
-				return prs.postCodexResponsesRequest(ctx, targetURL, query, sanitizedHeaders, cachedBody, providerName)
+				return post(sanitizedHeaders, cachedBody)
 			}
 		}
 	}
 
-	resp, err := prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
+	resp, err := post(headers, body)
 	if err != nil || resp == nil {
 		return resp, err
 	}
 	status := resp.StatusCode()
 	if status < http.StatusOK || status >= http.StatusMultipleChoices {
-		if attempt != nil && attempt.preSanitized {
+		if status == http.StatusTooManyRequests {
 			return resp, nil
 		}
 		retry, reason, inspectErr := codexErrorResponseNeedsProviderHistoryFallback(resp)
@@ -2158,7 +2267,7 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithProviderHistoryFal
 		prs.rememberCodexHistorySanitize(cacheKey, currentPlan)
 		sanitizedHeaders, removedHeaders := sanitizeCodexProviderBoundHeaders(headers)
 		logCodexHistorySanitize(providerName, "retry", reason, stats, removedHeaders)
-		return prs.postCodexResponsesRequest(ctx, targetURL, query, sanitizedHeaders, sanitizedBody, providerName)
+		return post(sanitizedHeaders, sanitizedBody)
 	}
 	retry, reason, inspectErr := codexResponseNeedsProviderHistoryFallback(ctx, resp, isStream, providerName)
 	if inspectErr != nil {
@@ -2174,7 +2283,7 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithProviderHistoryFal
 	prs.rememberCodexHistorySanitize(cacheKey, currentPlan)
 	sanitizedHeaders, removedHeaders := sanitizeCodexProviderBoundHeaders(headers)
 	logCodexHistorySanitize(providerName, "retry", reason, stats, removedHeaders)
-	return prs.postCodexResponsesRequest(ctx, targetURL, query, sanitizedHeaders, sanitizedBody, providerName)
+	return post(sanitizedHeaders, sanitizedBody)
 }
 
 var codexInputNamespaceErrorPathPattern = regexp.MustCompile(`(?i)input(?:\[[0-9]+\]|\.[0-9]+)\.namespace`)
@@ -2607,7 +2716,7 @@ func sanitizeCodexProviderBoundHeaders(headers map[string]string) (map[string]st
 	for key := range sanitized {
 		switch strings.ToLower(strings.TrimSpace(key)) {
 		case "session_id", "thread_id", "x-client-request-id", "x-codex-turn-metadata",
-			"x-codex-window-id", "openai-conversation-id", "content-length":
+			"x-codex-turn-state", "cookie", "x-codex-window-id", "openai-conversation-id", "content-length":
 			delete(sanitized, key)
 			removed++
 		}
@@ -2712,14 +2821,27 @@ func codexResponseNeedsProviderHistoryFallback(ctx context.Context, resp *xreque
 }
 
 func codexResponseCapacityFailure(ctx context.Context, resp *xrequest.Response, requestedStream bool, providerName string, capacityMaxWait ...time.Duration) (*codexProviderCapacityError, error) {
+	err := codexResponsePreflightFailure(ctx, resp, requestedStream, providerName, "", capacityMaxWait...)
+	var capacityErr *codexProviderCapacityError
+	if errors.As(err, &capacityErr) {
+		return capacityErr, nil
+	}
+	return nil, err
+}
+
+func codexResponsePreflightFailure(ctx context.Context, resp *xrequest.Response, requestedStream bool, providerName, effectiveModel string, capacityMaxWait ...time.Duration) error {
 	if resp == nil || resp.RawResponse == nil {
-		return nil, nil
+		return nil
 	}
 	status := resp.StatusCode()
 	if status != 0 && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
-		return nil, nil
+		return nil
 	}
 
+	if status == 0 {
+		status = http.StatusOK
+	}
+	model := codexModelSubstitutedError{RequestedModel: effectiveModel, StatusCode: status}
 	var matched *codexProviderCapacityError
 	retry, retryReason, inspectErr := inspectCodexResponsePreflight(
 		ctx,
@@ -2744,6 +2866,9 @@ func codexResponseCapacityFailure(ctx context.Context, resp *xrequest.Response, 
 			if !gjson.ValidBytes(payload) {
 				return false, false, ""
 			}
+			if model.inspect(payload) {
+				return true, true, "model_substituted"
+			}
 			if codexPayloadHasOutput(payload) {
 				return true, false, ""
 			}
@@ -2752,29 +2877,32 @@ func codexResponseCapacityFailure(ctx context.Context, resp *xrequest.Response, 
 		},
 		func(body []byte) (bool, string, error) {
 			matched = codexCapacityErrorFromResponseBody(body)
-			if matched == nil {
-				return false, "", nil
+			if matched != nil {
+				return true, matched.Code, nil
 			}
-			return true, matched.Code, nil
+			if gjson.ValidBytes(body) && model.inspect(body) {
+				return true, "model_substituted", nil
+			}
+			return false, "", nil
 		},
 		false,
 		"",
 		capacityMaxWait...,
 	)
 	if inspectErr != nil {
-		return nil, inspectErr
+		return inspectErr
+	}
+	if retry && retryReason == "model_substituted" && matched == nil {
+		return &model
 	}
 	if retry && matched == nil && retryReason != "" {
 		matched = &codexProviderCapacityError{Code: retryReason, Message: retryReason}
 	}
 	if !retry || matched == nil {
-		return nil, nil
+		return nil
 	}
 	matched.StatusCode = status
-	if matched.StatusCode == 0 {
-		matched.StatusCode = http.StatusOK
-	}
-	return matched, nil
+	return matched
 }
 
 func codexJSONNeedsProviderHistoryFallback(body []byte) (bool, string, error) {
@@ -5905,15 +6033,14 @@ func (prs *ProviderRelayService) forwardCodexWithDegradationRetry(
 			bodyBytes,
 			isStream,
 			provider.Name,
+			model,
 			historyAttempt,
 		)
 		if resp != nil {
 			attemptLog.HttpCode = resp.StatusCode()
-		} else {
-			var capacityErr *codexProviderCapacityError
-			if errors.As(postErr, &capacityErr) {
-				attemptLog.HttpCode = capacityErr.StatusCode
-			}
+		} else if recordCodexPreflightFailure(attemptLog, postErr) {
+			finalize(attemptLog, attemptStart)
+			return false, postErr
 		}
 
 		// 发送阶段错误
@@ -5928,11 +6055,14 @@ func (prs *ProviderRelayService) forwardCodexWithDegradationRetry(
 					setRequestLogError(attemptLog, upstreamBody)
 					CodexParseTokenUsageFromResponse(resp.String(), attemptLog)
 					finalize(attemptLog, attemptStart)
-					return false, fmt.Errorf("upstream status %d: %s", resp.StatusCode(), upstreamBody)
+					return false, &upstreamHTTPStatusError{status: resp.StatusCode(), message: upstreamBody}
 				}
 			}
 			setRequestLogError(attemptLog, postErr.Error())
 			finalize(attemptLog, attemptStart)
+			if attemptLog.HttpCode == http.StatusTooManyRequests {
+				return false, &upstreamHTTPStatusError{status: attemptLog.HttpCode, message: postErr.Error()}
+			}
 			return false, postErr
 		}
 		if resp == nil {
@@ -5958,9 +6088,9 @@ func (prs *ProviderRelayService) forwardCodexWithDegradationRetry(
 			CodexParseTokenUsageFromResponse(resp.String(), attemptLog)
 			finalize(attemptLog, attemptStart)
 			if errMsg != "" {
-				return false, fmt.Errorf("upstream status %d: %s", status, errMsg)
+				return false, &upstreamHTTPStatusError{status: status, message: errMsg}
 			}
-			return false, fmt.Errorf("upstream status %d", status)
+			return false, &upstreamHTTPStatusError{status: status}
 		}
 
 		// 非 2xx：上游失败，交回外层调度（不在此拉黑）
@@ -5969,11 +6099,11 @@ func (prs *ProviderRelayService) forwardCodexWithDegradationRetry(
 				setRequestLogError(attemptLog, upstreamBody)
 				CodexParseTokenUsageFromResponse(resp.String(), attemptLog)
 				finalize(attemptLog, attemptStart)
-				return false, fmt.Errorf("upstream status %d: %s", status, upstreamBody)
+				return false, &upstreamHTTPStatusError{status: status, message: upstreamBody}
 			}
 			setRequestLogError(attemptLog, fmt.Sprintf("upstream status %d", status))
 			finalize(attemptLog, attemptStart)
-			return false, fmt.Errorf("upstream status %d", status)
+			return false, &upstreamHTTPStatusError{status: status}
 		}
 
 		// 2xx / status==0：缓冲响应（不碰 c.Writer），解析 usage

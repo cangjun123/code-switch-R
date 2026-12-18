@@ -31,8 +31,7 @@ func codexSessionRequest(input string) []byte {
 	return []byte(`{"model":"gpt-5.6-sol","stream":true,"prompt_cache_key":"switch-session","tools":[{"type":"namespace","name":"collaboration"}],"input":` + input + `}`)
 }
 
-// 旧语义（属主禁用后仍粘住）已废弃：禁用现在立即脱离粘性，
-// tool-result 由历史清洗兜底切到新 provider。见 TestCodexProviderSessionDisabledOwnerDetachesImmediately。
+// 主力恢复后，工具续传仍交给备用属主，下一普通轮次回切主力并清洗历史。
 func TestCodexProviderSessionSanitizesReverseSwitch(t *testing.T) {
 	type upstreamCapture struct {
 		mu      sync.Mutex
@@ -75,7 +74,7 @@ func TestCodexProviderSessionSanitizesReverseSwitch(t *testing.T) {
 
 	providers, relay := newTestRelayService(t)
 	providerList := []Provider{
-		{ID: 1, Name: "eto", APIURL: eto.URL, APIKey: "eto-key", Enabled: true, Level: 1, CodexMultiAgentNamespaceRewrite: true},
+		{ID: 1, Name: "eto", APIURL: eto.URL, APIKey: "eto-key", Enabled: true, Level: 6, CodexMultiAgentNamespaceRewrite: true},
 		{ID: 2, Name: "plain", APIURL: plain.URL, APIKey: "plain-key", Enabled: false, Level: 1},
 	}
 	if err := providers.SaveProviders(ProviderKindCodex, providerList); err != nil {
@@ -87,13 +86,17 @@ func TestCodexProviderSessionSanitizesReverseSwitch(t *testing.T) {
 		t.Fatalf("first response status=%d body=%s", first.Code, first.Body.String())
 	}
 
-	// 属主未被禁用（改为保持启用），tool result 必须粘住属主。
+	providerList[1].Enabled = true
+	if err := providers.SaveProviders(ProviderKindCodex, providerList); err != nil {
+		t.Fatalf("SaveProviders recovery: %v", err)
+	}
+	boundHeaders := http.Header{"X-Codex-Turn-State": {"opaque-state"}, "Cookie": {"route=eto"}}
 	toolResultInput := `[
 	  {"type":"reasoning","id":"rs_eto","encrypted_content":"eto-ciphertext"},
 	  {"type":"custom_tool_call","id":"ctc_eto","call_id":"call_eto","namespace":"collaboration","name":"exec","input":"{}"},
 	  {"type":"custom_tool_call_output","call_id":"call_eto","output":[{"type":"input_text","text":"tool output"},{"type":"encrypted_content","encrypted_content":"eto-output-ciphertext"}]}
 	]`
-	second := performCodexNamespaceTestRequest(t, relay, codexSessionRequest(toolResultInput))
+	second := performCodexNamespaceTestRequestAtPath(t, relay, "/responses", codexSessionRequest(toolResultInput), boundHeaders)
 	if second.Code != http.StatusOK || !strings.Contains(second.Body.String(), "tool result accepted") {
 		t.Fatalf("tool result response status=%d body=%s", second.Code, second.Body.String())
 	}
@@ -104,12 +107,15 @@ func TestCodexProviderSessionSanitizesReverseSwitch(t *testing.T) {
 		t.Fatalf("tool result escaped from enabled owner: plain calls=%d", plainCallsAfterToolResult)
 	}
 
-	// 禁用属主，启用 plain：粘性立即脱离，切走时剥离属主绑定历史。
-	providerList[0].Enabled = false
-	providerList[1].Enabled = true
-	if err := providers.SaveProviders(ProviderKindCodex, providerList); err != nil {
-		t.Fatalf("SaveProviders switch: %v", err)
+	etoCapture.mu.Lock()
+	ownerHeaders := etoCapture.headers[1]
+	etoCapture.mu.Unlock()
+	for name := range boundHeaders {
+		if ownerHeaders.Get(name) != boundHeaders.Get(name) {
+			t.Fatalf("owner lost header %s", name)
+		}
 	}
+
 	thirdInput := `[
 	  {"type":"reasoning","id":"rs_eto","encrypted_content":"eto-ciphertext"},
 	  {"type":"custom_tool_call","id":"ctc_eto","call_id":"call_eto","namespace":"collaboration","name":"exec","input":"{}"},
@@ -117,7 +123,7 @@ func TestCodexProviderSessionSanitizesReverseSwitch(t *testing.T) {
 	  {"type":"message","id":"msg_eto","role":"assistant","content":[{"type":"output_text","text":"tool result accepted"}]},
 	  {"type":"message","role":"user","content":[{"type":"input_text","text":"continue on plain"}]}
 	]`
-	third := performCodexNamespaceTestRequest(t, relay, codexSessionRequest(thirdInput))
+	third := performCodexNamespaceTestRequestAtPath(t, relay, "/responses", codexSessionRequest(thirdInput), boundHeaders)
 	if third.Code != http.StatusOK || !strings.Contains(third.Body.String(), "switched safely") {
 		t.Fatalf("switch response status=%d body=%s", third.Code, third.Body.String())
 	}
@@ -140,7 +146,7 @@ func TestCodexProviderSessionSanitizesReverseSwitch(t *testing.T) {
 		!bytes.Contains(plainBody, []byte("tool output")) || !bytes.Contains(plainBody, []byte("tool result accepted")) {
 		t.Fatalf("switch removed portable conversation/tool result: %s", plainBody)
 	}
-	for _, headerName := range []string{"Session_id", "Thread_id", "X-Client-Request-Id", "X-Codex-Turn-Metadata"} {
+	for _, headerName := range []string{"Session_id", "Thread_id", "X-Client-Request-Id", "X-Codex-Turn-Metadata", "X-Codex-Turn-State", "Cookie"} {
 		if plainHeaders[0].Get(headerName) != "" {
 			t.Fatalf("plain provider received provider-bound header %s", headerName)
 		}
@@ -430,5 +436,83 @@ func TestCodexProviderSessionLateUnknownOwnerResponseCannotReplaceFirstSuccess(t
 
 	if got := relay.codexSessionRoutes[key].providerName; got != "plain" {
 		t.Fatalf("session owner = %q, want first successful provider plain", got)
+	}
+}
+
+func TestCodexPromptCacheStickinessWithRoundRobin(t *testing.T) {
+	for _, fixed := range []string{"true", "false"} {
+		t.Run("blacklist="+fixed, func(t *testing.T) {
+			providers, relay := newTestRelayService(t)
+			setNamespaceRoutingDBSetting(t, "enable_blacklist", fixed)
+			setNamespaceRoutingDBSetting(t, "blacklist_level_enabled", "false")
+			previous, err := relay.appSettings.GetAppSettings()
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := previous
+			settings.EnableRoundRobin = true
+			settings.CodexDegradationResendEnabled = false
+			if _, err := relay.appSettings.SaveAppSettings(settings); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if _, err := relay.appSettings.SaveAppSettings(previous); err != nil {
+					t.Error(err)
+				}
+			})
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, codexSessionSSE(`{"type":"message","text":"`+r.Header.Get("Authorization")+`"}`))
+			}))
+			defer upstream.Close()
+			if err := providers.SaveProviders(ProviderKindCodex, []Provider{
+				{ID: 1, Name: "cache-a", APIURL: upstream.URL, APIKey: "a", Enabled: true, Level: 1},
+				{ID: 2, Name: "cache-b", APIURL: upstream.URL, APIKey: "b", Enabled: true, Level: 1},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range []struct{ key, owner string }{{"first", "a"}, {"first", "a"}, {"second", "b"}, {"second", "b"}, {"first", "a"}} {
+				request := bytes.ReplaceAll(codexSessionRequest(`[]`), []byte("switch-session"), []byte(step.key))
+				rec := performCodexNamespaceTestRequest(t, relay, request)
+				if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Bearer "+step.owner) {
+					t.Fatalf("key=%s want owner=%s got %d %s", step.key, step.owner, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+}
+
+func TestCodexStickyProviderPriorityAndBlacklist(t *testing.T) {
+	_, relay := newTestRelayService(t)
+	setNamespaceRoutingDBSetting(t, "enable_blacklist", "true")
+	setNamespaceRoutingDBSetting(t, "blacklist_level_enabled", "false")
+	setNamespaceRoutingDBSetting(t, "blacklist_failure_threshold", "2")
+	if GlobalDBQueue == nil {
+		if err := InitGlobalDBQueue(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clearNamespaceRoutingBlacklistRows(t, "paid-owner")
+	active := []Provider{{Name: "paid-owner", Level: 6}, {Name: "primary", Level: 0}, {Name: "peer", Level: 1}}
+	request := &codexSessionRequestContext{ownerProvider: "paid-owner", pendingCalls: true, pendingCallIDs: map[string]struct{}{"pending": {}}, hasToolOutput: true, requestToolOutputIDs: map[string]struct{}{"unrelated": {}}}
+	if got := relay.preferCodexStickyProvider(request, active); got[0].Level != 6 || request.stickyProvider != "" {
+		t.Fatalf("unrelated tool result promoted fallback: %+v", got)
+	}
+	request.requestToolOutputIDs["pending"] = struct{}{}
+	if got := relay.preferCodexStickyProvider(request, active); got[0].Level != 1 || request.stickyProvider != "paid-owner" || active[0].Level != 6 {
+		t.Fatalf("expected a promoted copy for matching call: %+v", got)
+	}
+	for i := 0; i < 2; i++ {
+		if err := relay.blacklistService.RecordFailure(ProviderKindCodex, "paid-owner"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := relay.preferCodexStickyProvider(request, active); len(got) != 2 || got[0].Name != "primary" || request.stickyProvider != "" {
+		t.Fatalf("blacklisted tool owner still selected: %+v", got)
+	}
+	request.ownerProvider = "peer"
+	request.pendingCalls = false
+	if got := relay.preferCodexStickyProvider(request, active); got[0].Name != "peer" || request.stickyProvider != "peer" {
+		t.Fatalf("normalized top-level owner not selected: %+v", got)
 	}
 }
