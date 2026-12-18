@@ -1054,7 +1054,7 @@ onDeactivated(() => {
   border-radius: 6px;
   background: transparent;
   color: var(--mac-text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
@@ -1109,7 +1109,7 @@ html.dark .seg-count.warn {
 .compact-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .compact-table th,
@@ -1122,7 +1122,7 @@ html.dark .seg-count.warn {
 }
 
 .compact-table th {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--mac-text-secondary);
   background: var(--mac-surface-strong);
@@ -1194,7 +1194,7 @@ html.dark .seg-count.warn {
 }
 
 .scope-pill {
-  font-size: 11.5px;
+  font-size: 12px;
   padding: 1px 7px;
   border-radius: 5px;
   background: var(--mac-surface-strong);
@@ -1282,7 +1282,7 @@ html.dark .unpriced-label {
   background: var(--mac-surface);
   color: var(--mac-text);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 
@@ -1337,7 +1337,7 @@ html.dark .unpriced-label {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .checkbox-inline {
@@ -1407,7 +1407,7 @@ html.dark .unpriced-label {
 
 .secret-desc {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--mac-text-secondary);
 }
 
@@ -1418,7 +1418,7 @@ html.dark .unpriced-label {
   background: var(--mac-surface-strong);
   border: 1px solid var(--mac-border);
   font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-size: 13px;
   word-break: break-all;
   user-select: all;
 }
@@ -1429,6 +1429,24 @@ html.dark .unpriced-label {
   }
   .grid-3 {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 680px) {
+  .keys-toolbar-right {
+    width: 100%;
+  }
+  .search-input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+  .price-upsert-bar {
+    grid-template-columns: 1fr;
+  }
+  .compact-table th,
+  .compact-table td {
+    padding: 7px 9px;
   }
 }
 </style>

@@ -4,18 +4,18 @@
 
 :root {
   color-scheme: light;
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", "Cascadia Code", "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
   --mac-font: var(--font-sans);
   --mac-surface: #ffffff;
   --mac-surface-strong: #f4f6f9;
-  --mac-surface-hover: rgba(15, 23, 42, 0.045);
-  --mac-border: rgba(15, 23, 42, 0.11);
-  --mac-divider: rgba(15, 23, 42, 0.08);
+  --mac-surface-hover: rgba(15, 23, 42, 0.05);
+  --mac-border: rgba(15, 23, 42, 0.13);
+  --mac-divider: rgba(15, 23, 42, 0.085);
   --mac-sidebar: #f6f7fa;
-  --mac-sidebar-border: rgba(15, 23, 42, 0.08);
-  --mac-text: #14171f;
-  --mac-text-secondary: #616876;
+  --mac-sidebar-border: rgba(15, 23, 42, 0.09);
+  --mac-text: #0f172a;
+  --mac-text-secondary: #475569;
   --mac-accent: #0a84ff;
   --app-background: #f3f5f9;
   --mac-bg: #f3f5f9;
@@ -53,13 +53,13 @@ html.dark {
   color-scheme: dark;
   --mac-surface: #171a21;
   --mac-surface-strong: #1e222b;
-  --mac-surface-hover: rgba(255, 255, 255, 0.06);
-  --mac-border: rgba(255, 255, 255, 0.085);
-  --mac-divider: rgba(255, 255, 255, 0.065);
+  --mac-surface-hover: rgba(255, 255, 255, 0.065);
+  --mac-border: rgba(255, 255, 255, 0.1);
+  --mac-divider: rgba(255, 255, 255, 0.075);
   --mac-sidebar: #13161c;
-  --mac-sidebar-border: rgba(255, 255, 255, 0.06);
-  --mac-text: #eef1f6;
-  --mac-text-secondary: #979fb0;
+  --mac-sidebar-border: rgba(255, 255, 255, 0.07);
+  --mac-text: #f3f4f6;
+  --mac-text-secondary: #9ca3af;
   --mac-accent: #2997ff;
   --app-background: #0e1015;
   --mac-bg: #0e1015;
@@ -86,11 +86,19 @@ body {
   min-height: 100%;
   font-family: var(--mac-font);
   font-size: 13px;
-  line-height: 1.45;
+  line-height: 1.5;
   color: var(--mac-text);
   background: var(--app-background);
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
+  overflow-x: hidden;
+}
+
+/* 仅在 2x 及以上高分 Retina 屏开启灰度抗锯齿，保留普通 Windows 屏幕原生 RGB ClearType 锐利渲染 */
+@media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 192dpi) {
+  html,
+  body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
 }
 
 button {
@@ -449,7 +457,7 @@ html.dark .form-field select option {
   overflow: hidden;
   width: 100%;
   height: calc(8 * var(--heatmap-cell, 11px) + 7 * var(--heatmap-gap, 3px));
-  justify-content: flex-start;
+  justify-content: space-between;
 }
 
 .contrib-column {
@@ -620,11 +628,17 @@ html.dark .form-field select option {
   justify-content: flex-end;
 }
 
-/* 小窗口下 Tab 和 Controls 垂直堆叠 */
+/* 小窗口 (< 700px) 下 Tab 和 Controls 满宽垂直堆叠 */
 @media (max-width: 700px) {
   .section-header {
     flex-direction: column;
-    gap: 16px;
+    align-items: stretch;
+    gap: 10px;
+  }
+
+  .section-header > .tab-group {
+    align-self: stretch;
+    width: 100%;
   }
 
   .section-header::before {
@@ -633,7 +647,9 @@ html.dark .form-field select option {
 
   .section-controls {
     width: 100%;
-    justify-content: center;
+    justify-content: space-between;
+    flex-wrap: nowrap;
+    gap: 8px;
   }
 }
 
@@ -958,7 +974,7 @@ html.dark .form-field select option {
 .logs-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   min-width: 100%;
 }
@@ -1548,7 +1564,7 @@ html.dark .ghost-icon:hover {
 
 .form-field > span,
 .form-field .label-row {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--mac-text-secondary);
 }
@@ -2104,60 +2120,53 @@ html.dark .level-badge.level-10 { background: rgba(159, 18, 57, 0.2); color: rgb
 }
 
 /* ============================================================ */
-/* 移动端适配 (≤768px) —— 仅新增规则，桌面端(>768px)零改动      */
+/* 移动端适配 (≤768px) —— 深度触控与响应式适配                   */
 /* ============================================================ */
 @media (max-width: 768px) {
-  /* 通用页面容器：收窄 padding、取消最大宽度限制 */
   .contrib-page,
+  .keys-page,
   .logs-page,
-  .main-shell,
-  .skill-page,
   .availability-page,
   .speedtest-page,
-  .console-container,
-  .gemini-page,
   .general-page,
-  .prompts-page,
-  .env-page,
-  .envcheck-page,
-  .mcp-page,
   .settings-page {
     max-width: 100% !important;
-    padding-left: 16px !important;
-    padding-right: 16px !important;
-    padding-top: 16px !important;
-    padding-bottom: 16px !important;
-    gap: 16px !important;
+    padding-left: 12px !important;
+    padding-right: 12px !important;
+    padding-top: 12px !important;
+    padding-bottom: calc(20px + env(safe-area-inset-bottom, 0px)) !important;
+    gap: 12px !important;
   }
 
-  /* hero 区域不再强制 720px 居中 */
+  .main-shell {
+    max-width: 100% !important;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
   .contrib-hero {
     max-width: 100% !important;
   }
 
-  /* 4 列统计卡片 → 2x2（Availability 等页面通用） */
   .stat-grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 
-  /* Main 顶部工具栏 padding 收窄 */
   .global-actions {
-    padding: 12px 16px 0 !important;
+    padding: 10px 12px 0 !important;
   }
 
-  .main-shell {
-    padding-bottom: 16px !important;
-  }
-
-  /* 平台 tab 条：窄屏横向滚动，不挤压 */
   .tab-group {
     overflow-x: auto;
     max-width: 100% !important;
     flex-shrink: 1;
+    scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
   }
 
-  /* tab 移动端显示简称，节省宽度 */
+  .tab-group::-webkit-scrollbar {
+    display: none;
+  }
+
   .tab-pill .tab-label-full {
     display: none;
   }
@@ -2167,10 +2176,16 @@ html.dark .level-badge.level-10 { background: rgba(159, 18, 57, 0.2); color: rgb
   }
 
   .tab-pill {
-    padding: 10px 14px;
+    padding: 0 12px;
+    height: 34px;
   }
 
-  /* 通用输入/选择/textarea 移动端全宽（表单友好） */
+  .table-scroll,
+  .table-wrap,
+  .logs-table-wrapper {
+    -webkit-overflow-scrolling: touch;
+  }
+
   .mac-input,
   .mac-select,
   .mac-textarea,
@@ -2183,28 +2198,84 @@ html.dark .level-badge.level-10 { background: rgba(159, 18, 57, 0.2); color: rgb
     max-width: 100% !important;
   }
 
-  /* 供应商卡片（Main）：卡片换行，按钮组独占一行、单行紧凑排列不换行 */
-  .automation-card {
-    flex-wrap: wrap !important;
-    gap: 12px !important;
-    padding: 14px !important;
-  }
-
-  .card-leading {
-    flex: 1 1 100% !important;
-    min-width: 0 !important;
-  }
-
-  .card-actions {
-    flex-wrap: nowrap !important;
-    justify-content: flex-start !important;
-    gap: 6px !important;
-    width: auto !important;
-  }
-
-  /* Availability provider 卡片：允许整体换行 */
   .provider-card {
     flex-wrap: wrap !important;
     gap: 8px !important;
+  }
+}
+
+@media (max-width: 680px) {
+  .automation-card {
+    flex-direction: column !important;
+    align-items: stretch !important;
+    gap: 8px !important;
+    padding: 11px 12px !important;
+  }
+
+  .card-leading {
+    width: 100% !important;
+    min-width: 0 !important;
+  }
+}
+
+/* 手机窄屏 (≤640px)：底部抽屉式弹窗 + 安全区预留 */
+@media (max-width: 640px) {
+  .modal-wrapper {
+    padding: 0 !important;
+    align-items: flex-end !important;
+  }
+
+  .modal:not(.confirm-modal) {
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: 92dvh !important;
+    border-radius: 16px 16px 0 0 !important;
+    border-left: none !important;
+    border-right: none !important;
+    border-bottom: none !important;
+  }
+
+  .modal.confirm-modal {
+    width: calc(100vw - 24px) !important;
+    margin: auto 12px !important;
+    border-radius: 14px !important;
+  }
+
+  .modal-header {
+    padding: 12px 16px 10px !important;
+  }
+
+  .modal-body {
+    padding: 12px 16px 14px !important;
+  }
+
+  .modal-footer {
+    padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  .modal-footer .btn {
+    flex: 1;
+    height: 36px;
+  }
+}
+
+/* 触屏移动设备：输入框 16px 防止 iOS Safari 聚焦自动放大页面，按钮适度增高防误触 */
+@media (max-width: 768px) and (hover: none) and (pointer: coarse) {
+  input[type="text"],
+  input[type="url"],
+  input[type="number"],
+  input[type="password"],
+  textarea,
+  select,
+  .base-input,
+  .base-textarea,
+  .mac-select {
+    font-size: 16px !important;
+  }
+
+  .base-input,
+  .mac-select,
+  .btn {
+    min-height: 36px;
   }
 }

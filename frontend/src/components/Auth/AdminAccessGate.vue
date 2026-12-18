@@ -26,11 +26,9 @@ onMounted(() => {
 })
 
 const toggleTheme = () => {
-  const cur = getCurrentTheme()
-  const currentlyDark = document.documentElement.classList.contains('dark')
-  const next = cur === 'systemdefault' ? (currentlyDark ? 'light' : 'dark') : currentlyDark ? 'light' : 'dark'
+  const next = getCurrentTheme() === 'dark' ? 'light' : 'dark'
   setTheme(next)
-  isDark.value = document.documentElement.classList.contains('dark')
+  isDark.value = next === 'dark'
 }
 
 const toggleLocale = () => {
@@ -283,6 +281,7 @@ const submit = async () => {
 .auth-shell {
   position: relative;
   min-height: 100vh;
+  min-height: 100dvh;
   width: 100%;
   display: flex;
   align-items: center;
@@ -458,7 +457,7 @@ html.dark .auth-card {
 
 .brand-tagline {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--mac-text-secondary);
 }
 
@@ -537,7 +536,7 @@ html.dark .auth-card {
   background: rgba(239, 68, 68, 0.1);
   border: 1px solid rgba(239, 68, 68, 0.3);
   color: #ef4444;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.4;
 }
 
@@ -558,7 +557,7 @@ html.dark .auth-error-banner {
 }
 
 .field-label {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--mac-text);
 }
@@ -587,7 +586,7 @@ html.dark .auth-error-banner {
   background: var(--mac-surface-strong);
   color: var(--mac-text);
   font-family: inherit;
-  font-size: 13.5px;
+  font-size: 14px;
   box-sizing: border-box;
   transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
@@ -636,7 +635,7 @@ html.dark .auth-error-banner {
   border-radius: 9px;
   background: linear-gradient(135deg, #0a84ff 0%, #2563eb 100%);
   color: #ffffff;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -671,7 +670,7 @@ html.dark .auth-error-banner {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--mac-text-secondary);
 }
 
@@ -694,6 +693,21 @@ html.dark .auth-error-banner {
   border-radius: 50%;
   background: #10b981;
   box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.18);
+}
+
+@media (max-width: 640px) {
+  .auth-card {
+    padding: 24px 18px 16px;
+  }
+
+  .auth-input {
+    font-size: 16px;
+    height: 40px;
+  }
+
+  .auth-submit {
+    height: 40px;
+  }
 }
 
 @keyframes auth-spin {

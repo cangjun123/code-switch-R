@@ -1559,4 +1559,31 @@ html.dark .token-detail-item__name {
 .degraded { color: #b91c1c; background: #ef444422; margin-left: 4px; }
 html.dark .model-comparison.different, html.dark .mismatch { color: #fbbf24; }
 html.dark .degraded { color: #fca5a5; }
+@media (max-width: 680px) {
+  .metrics {
+    flex-wrap: wrap;
+    white-space: normal;
+    gap: 8px 14px;
+  }
+  .logs-filter-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .logs-filter-row .filter-fields {
+    width: 100%;
+    grid-template-columns: 1fr 1fr;
+  }
+  .logs-filter-row .filter-field {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .logs-filter-row .filter-field select {
+    width: 100%;
+  }
+  .logs-filter-row .filter-actions,
+  .logs-filter-row .filter-actions button {
+    width: 100%;
+  }
+}
 </style>

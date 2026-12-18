@@ -4,33 +4,19 @@ import { RouterView } from 'vue-router'
 import AdminAccessGate from './components/Auth/AdminAccessGate.vue'
 import Sidebar from './components/Sidebar.vue'
 import { refreshAdminAuthStatus, useAdminAuthState } from './services/adminAuth'
-
-const applyTheme = () => {
-  const userTheme = localStorage.getItem('theme')
-  const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-  const isDark = userTheme === 'dark' || ((!userTheme || userTheme === 'systemdefault') && systemPrefersDark)
-  document.documentElement.classList.toggle('dark', isDark)
-}
+import { initTheme } from './utils/ThemeManager'
 
 const authState = useAdminAuthState()
 const isBootChecking = computed(() => !authState.ready)
 const canRenderApp = computed(() => authState.ready && authState.authenticated)
 
-let mediaQuery: MediaQueryList | null = null
-let handleThemeChange: (() => void) | null = null
 let handleWindowFocus: (() => void) | null = null
 
 onMounted(() => {
-  applyTheme()
+  initTheme()
   refreshAdminAuthStatus().catch((error) => {
     console.error('failed to refresh admin auth status', error)
   })
-
-  mediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
-  handleThemeChange = () => {
-    applyTheme()
-  }
-  mediaQuery.addEventListener('change', handleThemeChange)
 
   handleWindowFocus = () => {
     refreshAdminAuthStatus(true).catch((error) => {
@@ -41,9 +27,6 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  if (mediaQuery && handleThemeChange) {
-    mediaQuery.removeEventListener('change', handleThemeChange)
-  }
   if (handleWindowFocus) {
     window.removeEventListener('focus', handleWindowFocus)
   }
@@ -110,7 +93,8 @@ onBeforeUnmount(() => {
 .app-layout {
   display: flex;
   height: 100vh;
-  width: 100vw;
+  height: 100dvh;
+  width: 100%;
   overflow: hidden;
   background: var(--app-background);
 }

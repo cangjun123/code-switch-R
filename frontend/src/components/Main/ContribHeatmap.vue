@@ -296,6 +296,6 @@ defineExpose({
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
 }
 </style>

@@ -557,7 +557,7 @@ html.dark .modeltrace-search-input {
   border: 1px solid rgba(15, 23, 42, 0.12);
   background: transparent;
   color: var(--mac-text, #374151);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
   opacity: 0.78;
   transition: all 0.15s ease;
@@ -610,7 +610,7 @@ html.dark .family-tab-pill {
   border: 1px solid rgba(15, 23, 42, 0.18);
   background: rgba(15, 23, 42, 0.04);
   color: var(--mac-text, #1f2937);
-  font-size: 12.5px;
+  font-size: 13px;
   cursor: pointer;
   transition: all 0.15s ease;
 }
@@ -794,7 +794,7 @@ html.dark .step-dot {
 }
 
 .progress-detail-text {
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.5;
   color: var(--mac-text, #374151);
   animation: progress-fade-in 0.3s ease;
@@ -806,7 +806,7 @@ html.dark .step-dot {
 }
 
 .progress-elapsed {
-  font-size: 11.5px;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
   opacity: 0.55;
   flex-shrink: 0;
@@ -822,7 +822,7 @@ html.dark .step-dot {
   background: rgba(15, 23, 42, 0.05);
   border: 1px solid rgba(15, 23, 42, 0.08);
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--mac-text, #374151);
   word-break: break-word;
@@ -907,7 +907,7 @@ html.dark .stream-box {
 
 .verdict-detail {
   margin: 2px 0 0;
-  font-size: 12.5px;
+  font-size: 13px;
   opacity: 0.85;
   word-break: break-word;
 }
@@ -975,7 +975,7 @@ html.dark .bar-track {
 .modeltrace-meta {
   display: flex;
   gap: 16px;
-  font-size: 11.5px;
+  font-size: 12px;
   opacity: 0.65;
 }
 

@@ -469,7 +469,7 @@ h1 { font-size: 18px; font-weight: 600; margin: 0; }
 .poll-controls input { width: 80px; }
 .updated { margin-left: auto; }
 .table-wrap { overflow-x: auto; }
-table { width: 100%; border-collapse: collapse; font-size: 12.5px; white-space: nowrap; }
+table { width: 100%; border-collapse: collapse; font-size: 13px; white-space: nowrap; }
 th, td { padding: 4px 10px; text-align: left; border-bottom: 1px solid var(--mac-divider); }
 th { font-weight: 500; color: var(--mac-text-secondary); }
 thead th { height: 34px; }

@@ -304,7 +304,7 @@ onActivated(() => {
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--mac-text-secondary);
   margin-right: 4px;
 }
@@ -356,7 +356,7 @@ onActivated(() => {
 .speed-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 .speed-table th,
@@ -368,7 +368,7 @@ onActivated(() => {
 }
 
 .speed-table th {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--mac-text-secondary);
   background: var(--mac-surface-strong);
@@ -392,7 +392,7 @@ onActivated(() => {
   height: 20px;
   padding: 0 7px;
   border-radius: 5px;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   background: var(--mac-surface-strong);
   border: 1px solid var(--mac-border);
