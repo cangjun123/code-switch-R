@@ -217,7 +217,7 @@ defineExpose({
   color: var(--mac-accent);
   padding: 0 2px;
   margin: 0;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   cursor: pointer;
 }

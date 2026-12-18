@@ -4,7 +4,6 @@ import ProviderInfoPanel from './ProviderInfoPanel.vue'
 import type { ProviderInfoRef } from '../../services/providerInfo'
 import { useI18n } from 'vue-i18n'
 import type { AutomationCard } from '../../data/cards'
-import lobeIcons from '../../icons/lobeIconMap'
 
 export type ProviderTab = 'claude' | 'codex' | 'gpt-image' | 'gemini' | 'others'
 
@@ -86,7 +85,7 @@ const onCardDragEnd = () => {
   emit('dragend')
 }
 
-// More menu (Teleported so never clipped)
+// Teleported More menu (houses low-frequency / destructive actions)
 const menuOpen = ref(false)
 const menuTriggerRef = ref<HTMLButtonElement | null>(null)
 const menuPanelRef = ref<HTMLDivElement | null>(null)
@@ -96,8 +95,8 @@ const updateMenuPos = () => {
   const btn = menuTriggerRef.value
   if (!btn) return
   const rect = btn.getBoundingClientRect()
-  const panelW = menuPanelRef.value?.offsetWidth || 180
-  const panelH = menuPanelRef.value?.offsetHeight || 220
+  const panelW = menuPanelRef.value?.offsetWidth || 168
+  const panelH = menuPanelRef.value?.offsetHeight || 130
   let left = rect.right - panelW
   left = Math.max(10, Math.min(left, window.innerWidth - panelW - 10))
   let top = rect.bottom + 6
@@ -176,22 +175,6 @@ const concurrencyBadgeTooltip = computed(() => {
   return `${t('components.main.concurrency.limitPrefix', { limit })} · ${strategyText}${groupSuffix}`
 })
 
-const iconSvg = (name: string) => {
-  if (!name) return ''
-  return lobeIcons[name.toLowerCase()] ?? ''
-}
-
-const vendorInitials = (name: string) => {
-  if (!name) return 'AI'
-  return name
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((word) => word[0])
-    .join('')
-    .slice(0, 2)
-    .toUpperCase()
-}
-
 const formatOfficialSite = (site: string) => {
   if (!site) return ''
   try {
@@ -230,7 +213,6 @@ const showBlBadge = computed(() => {
     @drop="emit('drop', card.id)"
   >
     <div class="card-leading">
-      <!-- Drag Handle (only handle initiates drag, preventing accidental drags on text selection) -->
       <span
         class="drag-handle"
         :title="isZh ? '拖拽调整同级顺序' : 'Drag to reorder'"
@@ -241,56 +223,66 @@ const showBlBadge = computed(() => {
         ⋮⋮
       </span>
 
-      <div class="card-icon" :style="{ backgroundColor: card.tint, color: card.accent }">
-        <span v-if="!iconSvg(card.icon)" class="icon-fallback">
-          {{ vendorInitials(card.name) }}
-        </span>
-        <span v-else class="icon-svg" v-html="iconSvg(card.icon)" aria-hidden="true"></span>
-      </div>
-
       <div class="card-text">
-        <!-- Line 1: Name + Status Badges -->
-        <div class="card-title-row">
-          <p class="card-title">{{ card.name }}</p>
+        <!-- Line 1: Name + Status Badges (+ Mobile Switch) -->
+        <div class="card-head-line">
+          <div class="card-title-row">
+            <span v-if="card.level" class="level-badge scheduling-level" :class="`level-${card.level}`">
+              L{{ card.level }}
+            </span>
 
-          <span v-if="card.level" class="level-badge scheduling-level" :class="`level-${card.level}`">
-            L{{ card.level }}
-          </span>
+            <p class="card-title">{{ card.name }}</p>
 
-          <span
-            v-if="card.availabilityMonitorEnabled"
-            class="connectivity-dot"
-            :class="connectivityIndicatorClass"
-            :title="connectivityTooltip"
-          ></span>
+            <span
+              v-if="card.availabilityMonitorEnabled"
+              class="connectivity-dot"
+              :class="connectivityIndicatorClass"
+              :title="connectivityTooltip"
+            ></span>
 
-          <span
-            v-if="showBlBadge"
-            :class="['blacklist-level-badge', `bl-level-${blacklistStatus!.blacklistLevel}`]"
-            :title="t('components.main.blacklist.levelTitle', { level: blacklistStatus!.blacklistLevel })"
-          >
-            BL{{ blacklistStatus!.blacklistLevel }}
-          </span>
+            <span
+              v-if="showBlBadge"
+              :class="['blacklist-level-badge', `bl-level-${blacklistStatus!.blacklistLevel}`]"
+              :title="t('components.main.blacklist.levelTitle', { level: blacklistStatus!.blacklistLevel })"
+            >
+              BL{{ blacklistStatus!.blacklistLevel }}
+            </span>
 
-          <span
-            v-if="card.neverBlacklist"
-            class="never-blacklist-badge"
-            :title="t('components.main.blacklist.neverBlacklistHint')"
-          >
-            🛡️
-          </span>
+            <span
+              v-if="card.neverBlacklist"
+              class="never-blacklist-badge"
+              :title="t('components.main.blacklist.neverBlacklistHint')"
+            >
+              🛡️
+            </span>
 
-          <span
-            v-if="card.maxConcurrency && card.maxConcurrency > 0"
-            class="concurrency-limit-badge"
-            :title="concurrencyBadgeTooltip"
-          >
-            {{ t('components.main.concurrency.badge', { limit: card.maxConcurrency }) }}
-          </span>
+            <span
+              v-if="card.maxConcurrency && card.maxConcurrency > 0"
+              class="concurrency-limit-badge"
+              :title="concurrencyBadgeTooltip"
+            >
+              {{ t('components.main.concurrency.badge', { limit: card.maxConcurrency }) }}
+            </span>
 
-          <span v-if="isLastUsed" class="last-used-inline">
-            ✓ {{ isZh ? '最近使用' : t('components.main.providers.lastUsed') }}
-          </span>
+            <span v-if="isLastUsed" class="last-used-inline">
+              ✓ {{ isZh ? '最近使用' : t('components.main.providers.lastUsed') }}
+            </span>
+
+            <button
+              v-if="card.officialSite"
+              type="button"
+              class="site-inline-link"
+              @click.stop="emit('open-official-site', card.officialSite)"
+            >
+              {{ formatOfficialSite(card.officialSite) }} ↗
+            </button>
+          </div>
+
+          <!-- Mobile-only top-right switch -->
+          <label class="mac-switch sm mobile-switch" :title="t('components.main.form.labels.enabled')">
+            <input type="checkbox" v-model="card.enabled" @change="emit('toggle-enabled', card)" />
+            <span></span>
+          </label>
         </div>
 
         <!-- Line 2: Compact Tabular Metrics + Inline Upstream Summary -->
@@ -326,7 +318,6 @@ const showBlBadge = computed(() => {
             />
           </template>
 
-          <!-- Compact Degraded Level Reset Strip -->
           <span
             v-if="!blacklistStatus?.isBlacklisted && blacklistStatus && blacklistStatus.blacklistLevel > 0"
             class="degraded-inline-tag"
@@ -371,53 +362,86 @@ const showBlBadge = computed(() => {
       </div>
     </div>
 
-    <!-- Clean Right Action Cluster: Max 4 controls [Switch] [Edit] [Key (if exists)] [⋯ More] -->
+    <!-- Right Action Cluster: High-value buttons surfaced directly + More menu for clone/delete + Switch -->
     <div class="card-actions">
-      <label class="mac-switch sm" :title="t('components.main.form.labels.enabled')">
-        <input type="checkbox" v-model="card.enabled" @change="emit('toggle-enabled', card)" />
-        <span></span>
-      </label>
-
       <button
+        v-if="showModelTraceButton"
         type="button"
-        class="ghost-icon"
-        :data-tooltip="t('components.main.form.editTitle')"
-        @click="emit('configure', card)"
+        class="card-action-pill"
+        :title="t('components.main.modelTrace.tooltip')"
+        @click.stop="emit('open-model-trace', card)"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M11.983 2.25a1.125 1.125 0 0 1 1.077.81l.563 2.101a7.482 7.482 0 0 1 2.326 1.343l2.08-.621a1.125 1.125 0 0 1 1.356.651l1.313 3.207a1.125 1.125 0 0 1-.442 1.339l-1.86 1.205a7.418 7.418 0 0 1 0 2.686l1.86 1.205a1.125 1.125 0 0 1 .442 1.339l-1.313 3.207a1.125 1.125 0 0 1-1.356.651l-2.08-.621a7.482 7.482 0 0 1-2.326 1.343l-.563 2.101a1.125 1.125 0 0 1-1.077.81h-2.634a1.125 1.125 0 0 1-1.077-.81l-.563-2.101a7.482 7.482 0 0 1-2.326-1.343l-2.08.621a1.125 1.125 0 0 1-1.356-.651l-1.313-3.207a1.125 1.125 0 0 1 .442-1.339l1.86-1.205a7.418 7.418 0 0 1 0-2.686l-1.86-1.205a1.125 1.125 0 0 1-.442-1.339l1.313-3.207a1.125 1.125 0 0 1 1.356-.651l2.08.621a7.482 7.482 0 0 1 2.326-1.343l.563-2.101a1.125 1.125 0 0 1 1.077-.81h2.634z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.6"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" fill="none" stroke="currentColor" stroke-width="1.6" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v5c0 4.6-3 8.4-7 9.5C8 19.4 5 15.6 5 11V6l7-3z" />
+          <path d="M9 11.5l2 2 4-4" />
         </svg>
+        <span class="pill-label">{{ isZh ? '真伪' : 'Trace' }}</span>
       </button>
 
-      <!-- Show 1-click Copy Key button directly ONLY when a dedicated key already exists -->
       <button
-        v-if="supportsDedicatedKey && dedicatedKey"
+        v-if="showPelicanTestButton ?? showModelTraceButton"
         type="button"
-        class="ghost-icon has-dedicated-key"
-        :data-tooltip="t('components.main.dedicatedKey.copy', { masked: dedicatedKey })"
+        class="card-action-pill"
+        :title="t('components.main.pelicanTest.title')"
+        @click.stop="emit('open-pelican-test', card)"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="5" cy="17" r="3" />
+          <circle cx="19" cy="17" r="3" />
+          <path d="m5 17 5-8 4 8H5l10-6 4 6M8 9h4m2-4h3l-2 6" />
+        </svg>
+        <span class="pill-label">{{ isZh ? '鹈鹕' : 'Pelican' }}</span>
+      </button>
+
+      <button
+        v-if="supportsDedicatedKey"
+        type="button"
+        class="card-action-pill"
+        :class="{ 'is-accent': !!dedicatedKey }"
+        :title="dedicatedKey ? t('components.main.dedicatedKey.copy', { masked: dedicatedKey }) : t('components.main.dedicatedKey.create')"
         @click.stop="emit('copy-dedicated-key', card)"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="8" cy="15" r="4" />
           <path d="M10.85 12.15 19 4m-3 3 2 2m-4-1 2 2" />
         </svg>
+        <span class="pill-label">Key</span>
       </button>
 
-      <!-- More Actions Dropdown Button -->
+      <button
+        type="button"
+        class="card-action-pill"
+        :title="isZh ? '查看该渠道日志' : 'View Provider Logs'"
+        @click.stop="emit('view-logs', card)"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <line x1="12" y1="20" x2="12" y2="10" />
+          <line x1="18" y1="20" x2="18" y2="4" />
+          <line x1="6" y1="20" x2="6" y2="14" />
+        </svg>
+        <span class="pill-label">{{ isZh ? '日志' : 'Logs' }}</span>
+      </button>
+
+      <button
+        type="button"
+        class="card-action-pill"
+        :title="t('components.main.form.editTitle')"
+        @click="emit('configure', card)"
+      >
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11.983 2.25a1.125 1.125 0 0 1 1.077.81l.563 2.101a7.482 7.482 0 0 1 2.326 1.343l2.08-.621a1.125 1.125 0 0 1 1.356.651l1.313 3.207a1.125 1.125 0 0 1-.442 1.339l-1.86 1.205a7.418 7.418 0 0 1 0 2.686l1.86 1.205a1.125 1.125 0 0 1 .442 1.339l-1.313 3.207a1.125 1.125 0 0 1-1.356.651l-2.08-.621a7.482 7.482 0 0 1-2.326 1.343l-.563 2.101a1.125 1.125 0 0 1-1.077.81h-2.634a1.125 1.125 0 0 1-1.077-.81l-.563-2.101a7.482 7.482 0 0 1-2.326-1.343l-2.08.621a1.125 1.125 0 0 1-1.356-.651l-1.313-3.207a1.125 1.125 0 0 1 .442-1.339l1.86-1.205a7.418 7.418 0 0 1 0-2.686l-1.86-1.205a1.125 1.125 0 0 1-.442-1.339l1.313-3.207a1.125 1.125 0 0 1 1.356-.651l2.08.621a7.482 7.482 0 0 1 2.326-1.343l.563-2.101a1.125 1.125 0 0 1 1.077-.81h2.634z" />
+          <path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" />
+        </svg>
+        <span class="pill-label">{{ isZh ? '编辑' : 'Edit' }}</span>
+      </button>
+
+      <!-- Secondary / Destructive More Menu (Website, Duplicate, Delete) -->
       <button
         ref="menuTriggerRef"
         type="button"
         class="ghost-icon"
         :aria-expanded="menuOpen"
-        :title="isZh ? '更多操作' : 'More actions'"
+        :title="isZh ? '更多操作（克隆 / 删除）' : 'More (Clone / Delete)'"
         @click.stop="toggleMenu"
       >
         <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -427,6 +451,11 @@ const showBlBadge = computed(() => {
         </svg>
       </button>
 
+      <label class="mac-switch sm desktop-switch" :title="t('components.main.form.labels.enabled')">
+        <input type="checkbox" v-model="card.enabled" @change="emit('toggle-enabled', card)" />
+        <span></span>
+      </label>
+
       <Teleport to="body">
         <div
           v-if="menuOpen"
@@ -435,49 +464,6 @@ const showBlBadge = computed(() => {
           role="menu"
           :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }"
         >
-          <button
-            v-if="supportsDedicatedKey"
-            type="button"
-            class="menu-item"
-            role="menuitem"
-            @click="runMenuAction(() => emit('copy-dedicated-key', card))"
-          >
-            <span>🔑</span>
-            <span>{{ dedicatedKey ? (isZh ? '复制专属 Key' : 'Copy Dedicated Key') : t('components.main.dedicatedKey.create') }}</span>
-          </button>
-
-          <button
-            v-if="showModelTraceButton"
-            type="button"
-            class="menu-item"
-            role="menuitem"
-            @click="runMenuAction(() => emit('open-model-trace', card))"
-          >
-            <span>🛡️</span>
-            <span>{{ t('components.main.modelTrace.tooltip') }}</span>
-          </button>
-
-          <button
-            v-if="showPelicanTestButton ?? showModelTraceButton"
-            type="button"
-            class="menu-item"
-            role="menuitem"
-            @click="runMenuAction(() => emit('open-pelican-test', card))"
-          >
-            <span>🚲</span>
-            <span>{{ t('components.main.pelicanTest.title') }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="menu-item"
-            role="menuitem"
-            @click="runMenuAction(() => emit('view-logs', card))"
-          >
-            <span>📊</span>
-            <span>{{ isZh ? '查看该渠道日志' : 'View Provider Logs' }}</span>
-          </button>
-
           <button
             v-if="card.officialSite"
             type="button"
@@ -489,8 +475,6 @@ const showBlBadge = computed(() => {
             <span class="truncate">{{ formatOfficialSite(card.officialSite) }}</span>
           </button>
 
-          <div class="menu-divider"></div>
-
           <button
             type="button"
             class="menu-item"
@@ -500,6 +484,8 @@ const showBlBadge = computed(() => {
             <span>📋</span>
             <span>{{ t('components.main.controls.duplicate') }}</span>
           </button>
+
+          <div class="menu-divider"></div>
 
           <button
             type="button"
@@ -518,11 +504,11 @@ const showBlBadge = computed(() => {
 
 <style scoped>
 .automation-card.is-disabled {
-  opacity: 0.68;
+  opacity: 0.65;
 }
 
 .automation-card.is-last-used {
-  border-color: rgba(16, 185, 129, 0.55);
+  border-color: rgba(16, 185, 129, 0.6);
 }
 
 html.dark .automation-card.is-last-used {
@@ -567,7 +553,14 @@ html.dark .automation-card.is-last-used {
   text-align: left;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
+}
+
+.card-head-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .card-title-row {
@@ -575,21 +568,39 @@ html.dark .automation-card.is-last-used {
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
+  min-width: 0;
 }
 
 .card-title {
   margin: 0;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--mac-text);
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
-/* Fixed Connectivity Dot (moved into ProviderCard scoped CSS) */
+.site-inline-link {
+  border: none;
+  background: transparent;
+  padding: 0 2px;
+  color: var(--mac-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.site-inline-link:hover {
+  color: var(--mac-accent);
+  text-decoration: underline;
+}
+
+.mobile-switch {
+  display: none;
+}
+
 .connectivity-dot {
   display: inline-block;
-  width: 7.5px;
-  height: 7.5px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex-shrink: 0;
 }
@@ -618,7 +629,7 @@ html.dark .automation-card.is-last-used {
   align-items: center;
   justify-content: center;
   min-width: 24px;
-  height: 18px;
+  height: 19px;
   padding: 0 5px;
   border-radius: 5px;
   font-family: var(--font-mono);
@@ -631,7 +642,7 @@ html.dark .automation-card.is-last-used {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 18px;
+  height: 19px;
   padding: 0 6px;
   border-radius: 5px;
   font-family: var(--font-mono);
@@ -650,7 +661,7 @@ html.dark .blacklist-level-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 18px;
+  height: 19px;
   padding: 0 4px;
   border-radius: 5px;
   font-size: 11px;
@@ -660,7 +671,7 @@ html.dark .blacklist-level-badge {
 .concurrency-limit-badge {
   display: inline-flex;
   align-items: center;
-  height: 18px;
+  height: 19px;
   padding: 0 6px;
   border-radius: 5px;
   font-size: 11px;
@@ -678,7 +689,7 @@ html.dark .concurrency-limit-badge {
 .last-used-inline {
   display: inline-flex;
   align-items: center;
-  height: 18px;
+  height: 19px;
   padding: 0 6px;
   border-radius: 5px;
   font-size: 11px;
@@ -719,7 +730,7 @@ html.dark .last-used-inline {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: #d97706;
 }
 
@@ -773,7 +784,7 @@ html.dark .blacklist-strip {
   border: 1px solid var(--mac-border);
   background: var(--mac-surface);
   color: var(--mac-text);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   cursor: pointer;
 }
@@ -784,17 +795,53 @@ html.dark .blacklist-strip {
   color: #fff;
 }
 
-.ghost-icon.has-dedicated-key {
+/* Surfaced Compact Action Pills */
+.card-action-pill {
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--mac-border);
+  background: var(--mac-surface-strong);
+  color: var(--mac-text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+
+.card-action-pill svg {
+  width: 13.5px;
+  height: 13.5px;
+  flex-shrink: 0;
+}
+
+.card-action-pill:hover {
+  border-color: color-mix(in srgb, var(--mac-accent) 55%, var(--mac-border));
+  color: var(--mac-text);
+  background: var(--mac-surface-hover);
+}
+
+.card-action-pill.is-accent {
   color: var(--mac-accent);
-  background: color-mix(in srgb, var(--mac-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--mac-accent) 40%, var(--mac-border));
+  background: color-mix(in srgb, var(--mac-accent) 10%, transparent);
+}
+
+.desktop-switch {
+  margin-left: 4px;
 }
 
 /* Teleported More Menu */
 .card-more-menu {
   position: fixed;
   z-index: 3500;
-  min-width: 176px;
-  max-width: 220px;
+  min-width: 160px;
+  max-width: 210px;
   padding: 4px;
   border-radius: 9px;
   background: var(--mac-surface);
@@ -812,13 +859,13 @@ html.dark .card-more-menu {
 
 .menu-item {
   width: 100%;
-  height: 30px;
-  padding: 0 9px;
+  height: 32px;
+  padding: 0 10px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--mac-text);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
   display: flex;
   align-items: center;
@@ -850,5 +897,42 @@ html.dark .card-more-menu {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Mobile Responsive Layout for ProviderCard */
+@media (max-width: 680px) {
+  .drag-handle,
+  .desktop-switch,
+  .site-inline-link {
+    display: none;
+  }
+
+  .mobile-switch {
+    display: inline-block;
+    flex-shrink: 0;
+  }
+
+  .card-actions {
+    width: 100% !important;
+    padding-top: 8px;
+    border-top: 1px solid var(--mac-divider);
+    display: flex;
+    align-items: center;
+    gap: 6px !important;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .card-action-pill {
+    height: 32px;
+    padding: 0 10px;
+    flex: 1 0 auto;
+  }
+
+  .card-actions .ghost-icon {
+    height: 32px;
+    width: 32px;
+    flex-shrink: 0;
+  }
 }
 </style>

@@ -3,19 +3,12 @@ import { ref, computed, watch, nextTick } from 'vue'
 import ProviderInfoSettings from './ProviderInfoSettings.vue'
 import type { UpstreamInfoConfig } from '../../services/providerInfo'
 import { useI18n } from 'vue-i18n'
-import {
-  Listbox,
-  ListboxButton,
-  ListboxOptions,
-  ListboxOption,
-} from '@headlessui/vue'
 import BaseModal from '../common/BaseModal.vue'
 import BaseButton from '../common/BaseButton.vue'
 import BaseInput from '../common/BaseInput.vue'
 import ModelWhitelistEditor from '../common/ModelWhitelistEditor.vue'
 import ModelMappingEditor from '../common/ModelMappingEditor.vue'
 import InfoTip from '../common/InfoTip.vue'
-import lobeIcons from '../../icons/lobeIconMap'
 
 export type ProviderTab = 'claude' | 'codex' | 'gemini' | 'gpt-image' | 'others'
 
@@ -88,11 +81,6 @@ const { t, locale } = useI18n()
 
 type FormTab = 'general' | 'protocol' | 'routing'
 const activeFormTab = ref<FormTab>('general')
-
-const iconSvg = (name: string) => {
-  if (!name) return ''
-  return lobeIcons[name.toLowerCase()] ?? ''
-}
 
 const modalTitle = computed(() =>
   props.editingId ? t('components.main.form.editTitle') : t('components.main.form.createTitle')
@@ -263,56 +251,10 @@ const protocolSwitches = computed(() => {
             </div>
           </div>
         </div>
-        <details>
-          <summary>{{ zh ? '外观图标与官网地址' : 'Icon and website' }}</summary>
-          <div class="grid">
-            <div class="form-field">
-              <span>{{ t('components.main.form.labels.icon') }}</span>
-              <Listbox v-model="form.icon" v-slot="{ open: iconOpen }" class="w-full">
-                <div class="icon-select">
-                  <ListboxButton class="icon-select-button">
-                    <span class="icon-preview" v-html="iconSvg(form.icon)" aria-hidden="true"></span>
-                    <span class="icon-select-label">{{ form.icon }}</span>
-                    <svg viewBox="0 0 20 20" aria-hidden="true">
-                      <path d="M6 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                    </svg>
-                  </ListboxButton>
-                  <ListboxOptions v-if="iconOpen" class="icon-select-options">
-                    <div class="icon-search-wrapper">
-                      <input
-                        :value="iconSearchQuery"
-                        type="text"
-                        class="icon-search-input"
-                        :placeholder="t('components.main.form.placeholders.searchIcon')"
-                        @input="emit('update:iconSearchQuery', ($event.target as HTMLInputElement).value)"
-                        @click.stop
-                        @keydown.stop
-                      />
-                    </div>
-                    <ListboxOption
-                      v-for="iconName in filteredIconOptions"
-                      :key="iconName"
-                      :value="iconName"
-                      v-slot="{ active, selected }"
-                    >
-                      <div :class="['icon-option', { active, selected }]">
-                        <span class="icon-preview" v-html="iconSvg(iconName)" aria-hidden="true"></span>
-                        <span class="icon-name">{{ iconName }}</span>
-                      </div>
-                    </ListboxOption>
-                    <div v-if="filteredIconOptions.length === 0" class="icon-no-results">
-                      {{ t('components.main.form.noIconResults') }}
-                    </div>
-                  </ListboxOptions>
-                </div>
-              </Listbox>
-            </div>
-            <label class="form-field">
-              <span>{{ label('officialSite') }}</span>
-              <BaseInput v-model="form.officialSite" :placeholder="placeholder('officialSite')" />
-            </label>
-          </div>
-        </details>
+        <label class="form-field">
+          <span>{{ label('officialSite') }}</span>
+          <BaseInput v-model="form.officialSite" :placeholder="placeholder('officialSite')" />
+        </label>
         <details :open="balanceOpen" @toggle="balanceOpen = ($event.target as HTMLDetailsElement).open">
           <summary>{{ zh ? '上游账户与余额查询' : 'Upstream account and balance' }}</summary>
           <ProviderInfoSettings :form="form" :open="open" />
@@ -423,10 +365,9 @@ select, .auth input { min-width: 0; width: 100%; text-overflow: ellipsis; }
 .enabled { box-sizing: border-box; min-height: var(--control-height); }
 summary { cursor: pointer; padding: 9px 0 0; font-weight: 500; }
 details[open] summary { margin-bottom: 8px; }
-.icon-select-options { bottom: 100%; margin: 0 0 4px; }
-@media (max-width: 560px) {
-  .grid { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 640px) {
+  .grid, .name-row { grid-template-columns: minmax(0, 1fr); }
   .concurrency { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .modal-tabs button { flex: 1; padding-inline: 3px; }
+  .modal-tabs button { flex: 1; padding-inline: 4px; }
 }
 </style>

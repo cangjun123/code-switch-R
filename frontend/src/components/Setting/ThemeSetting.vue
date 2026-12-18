@@ -1,15 +1,30 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { setTheme, getCurrentTheme, ThemeMode } from '../../utils/ThemeManager'
+import { ref, onMounted, onActivated, onBeforeUnmount } from 'vue'
+import { setTheme, getCurrentTheme } from '../../utils/ThemeManager'
 
-const themevalue = ref<ThemeMode>('light')
+const themevalue = ref<'light' | 'dark'>(getCurrentTheme())
+let observer: MutationObserver | null = null
+
+const syncFromDom = () => {
+  themevalue.value = document.documentElement.classList.contains('dark') ? 'dark' : getCurrentTheme()
+}
 
 const themeChange = () => {
   setTheme(themevalue.value)
 }
 
 onMounted(() => {
-  themevalue.value = getCurrentTheme()
+  syncFromDom()
+  observer = new MutationObserver(syncFromDom)
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+})
+
+onActivated(() => {
+  syncFromDom()
+})
+
+onBeforeUnmount(() => {
+  observer?.disconnect()
 })
 </script>
 

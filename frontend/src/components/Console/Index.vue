@@ -255,6 +255,7 @@ onUnmounted(() => {
   width: 100%;
   max-width: var(--page-max-width);
   height: 100vh;
+  height: 100dvh;
   margin: 0 auto;
   padding: var(--page-padding-y) var(--page-padding-x) 18px;
   display: flex;
@@ -298,7 +299,7 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--mac-text-secondary);
   cursor: pointer;
   user-select: none;
@@ -377,13 +378,24 @@ html.dark .console-content {
   display: grid;
   place-items: center;
   color: #8b94a7;
-  font-size: 12.5px;
+  font-size: 13px;
 }
 
 @media (max-width: 768px) {
   .console-shell {
     height: calc(100vh - 44px);
-    padding: 12px 14px;
+    height: calc(100dvh - 44px);
+    padding: 10px 12px calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .toolbar-left {
+    width: 100%;
+  }
+
+  .keyword-input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
   }
 }
 </style>

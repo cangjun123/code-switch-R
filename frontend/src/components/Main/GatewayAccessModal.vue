@@ -137,7 +137,7 @@ const goToKeys = () => {
 }
 
 .endpoint-title {
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   color: var(--mac-text);
 }
@@ -150,7 +150,7 @@ const goToKeys = () => {
 }
 
 .endpoint-desc {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--mac-text-secondary);
 }
 

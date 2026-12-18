@@ -30,10 +30,7 @@ const syncThemeFlag = () => {
 }
 
 const toggleQuickTheme = () => {
-  const cur = getCurrentTheme()
-  const currentlyDark = document.documentElement.classList.contains('dark')
-  const next = cur === 'systemdefault' ? (currentlyDark ? 'light' : 'dark') : currentlyDark ? 'light' : 'dark'
-  setTheme(next)
+  setTheme(getCurrentTheme() === 'dark' ? 'light' : 'dark')
   syncThemeFlag()
 }
 
@@ -115,14 +112,30 @@ const handleQuickLogout = async () => {
   ></div>
 
   <div v-if="isMobile" class="mobile-topbar">
-    <button type="button" class="hamburger-btn" aria-label="menu" @click="toggleMobile">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <line x1="3" y1="6" x2="21" y2="6"></line>
-        <line x1="3" y1="12" x2="21" y2="12"></line>
-        <line x1="3" y1="18" x2="21" y2="18"></line>
+    <div class="mobile-topbar-left">
+      <button type="button" class="hamburger-btn" aria-label="menu" @click="toggleMobile">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="3" y1="6" x2="21" y2="6"></line>
+          <line x1="3" y1="12" x2="21" y2="12"></line>
+          <line x1="3" y1="18" x2="21" y2="18"></line>
+        </svg>
+      </button>
+      <span class="mobile-brand">CodeSwitch R</span>
+    </div>
+    <button
+      type="button"
+      class="hamburger-btn"
+      :aria-label="t('components.main.controls.theme')"
+      @click="toggleQuickTheme"
+    >
+      <svg v-if="isDark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <circle cx="12" cy="12" r="4"></circle>
+        <path d="M12 3v2m0 14v2m9-9h-2M5 12H3m14.95 6.95-1.41-1.41M7.46 7.46 6.05 6.05m12.9 0-1.41 1.41M7.46 16.54l-1.41 1.41" stroke-linecap="round"></path>
+      </svg>
+      <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+        <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
       </svg>
     </button>
-    <span class="mobile-brand">CodeSwitch R</span>
   </div>
 
   <nav
@@ -346,7 +359,7 @@ const handleQuickLogout = async () => {
 }
 
 .sidebar-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--mac-text);
   letter-spacing: -0.015em;
@@ -467,7 +480,7 @@ html.dark .nav-item.active {
 }
 
 .sidebar-footer {
-  padding: 8px 10px 10px;
+  padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--mac-sidebar-border);
   display: flex;
   flex-direction: column;
@@ -572,14 +585,21 @@ html.dark .nav-item.active {
   z-index: 900;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  padding: 0 12px;
+  padding: 0 10px;
   background: var(--mac-surface);
   border-bottom: 1px solid var(--mac-border);
 }
 
+.mobile-topbar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .mobile-brand {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 700;
   color: var(--mac-text);
 }

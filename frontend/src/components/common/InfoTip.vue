@@ -165,8 +165,8 @@ onBeforeUnmount(() => {
 }
 
 .info-tip-btn svg {
-  width: 13.5px;
-  height: 13.5px;
+  width: 14px;
+  height: 14px;
   display: block;
 }
 

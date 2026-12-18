@@ -2877,7 +2877,7 @@ const confirmDeleteCliTool = async () => {
   background: var(--mac-surface);
   border: 1px solid var(--mac-border);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--mac-text-secondary);
 }
@@ -2927,6 +2927,20 @@ const confirmDeleteCliTool = async () => {
 
 .provider-status-select {
   min-width: 112px;
+}
+
+@media (max-width: 700px) {
+  .provider-filter-input {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+
+  .provider-status-select {
+    width: 114px;
+    min-width: 108px;
+    flex-shrink: 0;
+  }
 }
 
 .provider-empty-hint {

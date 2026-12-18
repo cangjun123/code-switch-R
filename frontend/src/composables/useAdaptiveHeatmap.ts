@@ -7,9 +7,9 @@ import {
 } from '../data/usageHeatmap'
 import { fetchHeatmapStats } from '../services/logs'
 
-const MIN_COLUMNS = 9   // 3 days (3 × 3)
-const MAX_DAYS = 21     // 21 days max
-const MAX_COLUMNS = MAX_DAYS * BUCKETS_PER_DAY // 63 columns
+const MIN_COLUMNS = 9    // 最少 3 天 (3 × 3)
+const MAX_DAYS = 48      // 最多支持 48 天 (144 列，可完整铺满 1440px+ 桌面大屏容器无右侧空白)
+const MAX_COLUMNS = MAX_DAYS * BUCKETS_PER_DAY
 
 function readCssCellMetrics(): { cell: number; gap: number } {
   if (typeof window === 'undefined') {
@@ -22,13 +22,12 @@ function readCssCellMetrics(): { cell: number; gap: number } {
 }
 
 /**
- * 零闪烁定高自适应热力图 Composable
- * 直接监听无 padding 的 .contrib-grid 容器，首帧即满列占位，数据返回仅异步填色。
+ * 零闪烁定高满宽自适应热力图 Composable
+ * 直接监听无 padding 的 .contrib-grid 容器，按实际宽度铺满整行，首帧定高零跳变。
  */
 export function useAdaptiveHeatmap(gridContainerRef: Ref<HTMLElement | null>) {
   const containerWidth = ref(0)
-  const visibleColumns = ref(MAX_COLUMNS)
-  // 首帧即预置完整 21 天（63 列）空矩阵，彻底消除 42 -> 60 列撑大跳变
+  const visibleColumns = ref(84) // 默认 28 天（挂载同步立即修正为容器精确列数）
   const heatmapData = ref<UsageHeatmapWeek[]>(generateFallbackUsageHeatmap(MAX_DAYS))
   const isLoading = ref(false)
   const hasLoaded = ref(false)
@@ -38,7 +37,7 @@ export function useAdaptiveHeatmap(gridContainerRef: Ref<HTMLElement | null>) {
   let requestSeq = 0
 
   const calculateColumns = (width: number): number => {
-    if (width <= 0) return MAX_COLUMNS
+    if (width <= 0) return 84
     const { cell, gap } = readCssCellMetrics()
     const cols = Math.floor((width + gap) / (cell + gap))
     const bounded = Math.max(MIN_COLUMNS, Math.min(MAX_COLUMNS, cols))

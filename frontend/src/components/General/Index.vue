@@ -7,8 +7,16 @@ import ThemeSetting from '../Setting/ThemeSetting.vue'
 import SecuritySettings from '../Setting/SecuritySettings.vue'
 import CollapsibleSection from '../common/CollapsibleSection.vue'
 import { fetchAppSettings, saveAppSettings, type AppSettings } from '../../services/appSettings'
-import { getBlacklistSettings, updateBlacklistSettings, getLevelBlacklistEnabled, setLevelBlacklistEnabled, getBlacklistEnabled, setBlacklistEnabled, type BlacklistSettings } from '../../services/settings'
-import { fetchConfigImportStatus, importFromPath, type ConfigImportStatus } from '../../services/configImport'
+import { getBlacklistSettings, updateBlacklistSettings, getLevelBlacklistEnabled, setLevelBlacklistEnabled, getBlacklistEnabled, setBlacklistEnabled } from '../../services/settings'
+import {
+  exportCodeSwitchBackup,
+  parseCodeSwitchBackup,
+  importCodeSwitchBackup,
+  type BackupImportMode,
+  type BackupPreviewSummary,
+  type CodeSwitchBackupBundle,
+} from '../../services/configBackup'
+import { showToast } from '../../utils/toast'
 import { useI18n } from 'vue-i18n'
 import { extractErrorMessage } from '../../utils/error'
 
@@ -90,11 +98,14 @@ const levelBlacklistEnabled = ref(false)
 const blacklistLoading = ref(false)
 const blacklistSaving = ref(false)
 
-// cc-switch 导入相关状态
-const importStatus = ref<ConfigImportStatus | null>(null)
-const importPath = ref('')
-const importing = ref(false)
-const importLoading = ref(true)
+// 原生配置导入导出（备份与恢复）状态
+const backupExporting = ref(false)
+const backupImporting = ref(false)
+const backupMode = ref<BackupImportMode>('merge')
+const backupFileInput = ref<HTMLInputElement | null>(null)
+const pendingBackupBundle = ref<CodeSwitchBackupBundle | null>(null)
+const pendingBackupSummary = ref<BackupPreviewSummary | null>(null)
+const pendingBackupFileName = ref('')
 
 const normalizeBudgetForecastMethod = (value: string) => {
   const trimmed = value?.trim()
@@ -469,62 +480,77 @@ const toggleLevelBlacklist = async () => {
   }
 }
 
-// 加载 cc-switch 导入状态
-const loadImportStatus = async () => {
-  importLoading.value = true
+const handleExportBackup = async () => {
+  if (backupExporting.value) return
+  backupExporting.value = true
   try {
-    importStatus.value = await fetchConfigImportStatus()
-    // 设置默认路径
-    if (importStatus.value?.config_path) {
-      importPath.value = importStatus.value.config_path
-    }
+    await exportCodeSwitchBackup()
+    showToast(zh.value ? '配置备份已导出' : 'Configuration exported', 'success')
   } catch (error) {
-    console.error('failed to load import status', error)
-    importStatus.value = null
+    showToast(extractErrorMessage(error, zh.value ? '导出失败' : 'Export failed'), 'error')
   } finally {
-    importLoading.value = false
+    backupExporting.value = false
   }
 }
 
-// 执行导入
-const handleImport = async () => {
-  if (importing.value || !importPath.value.trim()) return
-  importing.value = true
+const triggerBackupFileSelect = () => {
+  backupFileInput.value?.click()
+}
+
+const onBackupFileChange = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
   try {
-    const result = await importFromPath(importPath.value.trim())
-    // 无论结果如何，都更新状态
-    importStatus.value = result.status
-    if (result.status.config_path) {
-      importPath.value = result.status.config_path
-    }
-    if (!result.status.config_exists) {
-      alert(t('components.general.import.fileNotFound'))
-      return
-    }
-    const imported = result.imported_providers
-    if (imported > 0) {
-      alert(t('components.general.import.success', {
-        providers: result.imported_providers,
-      }))
-    } else {
-      alert(t('components.general.import.nothingToImport'))
-    }
+    const text = await file.text()
+    const { bundle, summary } = parseCodeSwitchBackup(text)
+    pendingBackupBundle.value = bundle
+    pendingBackupSummary.value = summary
+    pendingBackupFileName.value = file.name
   } catch (error) {
-    console.error('import failed', error)
-    alert(t('components.general.import.failed') + ': ' + (error as Error).message)
+    pendingBackupBundle.value = null
+    pendingBackupSummary.value = null
+    pendingBackupFileName.value = ''
+    showToast(extractErrorMessage(error, zh.value ? '备份文件解析失败' : 'Invalid backup file'), 'error')
   } finally {
-    importing.value = false
+    input.value = ''
+  }
+}
+
+const clearPendingBackup = () => {
+  pendingBackupBundle.value = null
+  pendingBackupSummary.value = null
+  pendingBackupFileName.value = ''
+}
+
+const handleConfirmImportBackup = async () => {
+  if (!pendingBackupBundle.value || backupImporting.value) return
+  if (
+    backupMode.value === 'overwrite' &&
+    !window.confirm(
+      zh.value
+        ? '覆盖还原将使用备份文件中的渠道列表替换当前同平台配置，确定继续吗？'
+        : 'Overwrite existing provider lists with this backup?',
+    )
+  ) {
+    return
+  }
+  backupImporting.value = true
+  try {
+    await importCodeSwitchBackup(pendingBackupBundle.value, backupMode.value)
+    await Promise.all([loadAppSettings(), loadBlacklistSettings()])
+    clearPendingBackup()
+    showToast(zh.value ? '配置已成功导入并生效' : 'Configuration imported', 'success')
+  } catch (error) {
+    showToast(extractErrorMessage(error, zh.value ? '导入失败' : 'Import failed'), 'error')
+  } finally {
+    backupImporting.value = false
   }
 }
 
 onMounted(async () => {
   await loadAppSettings()
-
-  // 加载拉黑配置
   await loadBlacklistSettings()
-
-  // 加载导入状态
-  await loadImportStatus()
 })
 </script>
 
@@ -753,39 +779,62 @@ onMounted(async () => {
 
       <SecuritySettings />
 
-      <CollapsibleSection :title="zh ? '配置迁移导入' : 'Import configuration'" :default-collapsed="true">
-        <ListItem :label="$t('components.general.import.configPath')">
-          <input
-            type="text"
-            v-model="importPath"
-            :placeholder="$t('components.general.import.pathPlaceholder')"
-            class="base-input import-path-input"
-          />
-        </ListItem>
-        <ListItem :label="$t('components.general.import.status')">
-          <span class="info-text" v-if="importLoading">
-            {{ $t('components.general.import.loading') }}
-          </span>
-          <span class="info-text" v-else-if="importStatus?.config_exists">
-            {{ $t('components.general.import.configFound') }}
-            <span v-if="importStatus.pending_provider_count > 0">
-              ({{ $t('components.general.import.pendingCount', {
-                providers: importStatus.pending_provider_count,
-              }) }})
-            </span>
-          </span>
-          <span class="info-text warning" v-else-if="importStatus">
-            {{ $t('components.general.import.configNotFound') }}
-          </span>
-        </ListItem>
-        <ListItem :label="$t('components.general.import.action')">
-          <button
-            @click="handleImport"
-            :disabled="importing || !importPath.trim()"
-            class="action-btn">
-            {{ importing ? $t('components.general.import.importing') : $t('components.general.import.importBtn') }}
+      <CollapsibleSection
+        :title="zh ? '配置备份与导入导出' : 'Configuration Backup & Restore'"
+        storage-key="configBackup"
+        :default-collapsed="false"
+      >
+        <ListItem
+          :label="zh ? '导出当前全量配置' : 'Export Configuration'"
+          :tip="zh ? '导出所有平台供应商、系统设置、拉黑策略与自定义模型价格为 JSON 备份文件' : 'Export providers, system settings, blacklist rules, and custom prices as JSON'"
+        >
+          <button type="button" class="btn btn-outline" :disabled="backupExporting" @click="handleExportBackup">
+            {{ backupExporting ? (zh ? '导出中...' : 'Exporting...') : (zh ? '导出配置 JSON' : 'Export JSON') }}
           </button>
         </ListItem>
+
+        <ListItem
+          :label="zh ? '从备份文件导入' : 'Import from Backup'"
+          :tip="zh ? '合并导入会按渠道名更新或新增并保留现有其他渠道；覆盖还原会完整替换为备份中的渠道列表' : 'Merge updates/appends providers by name; Overwrite replaces provider lists with backup'"
+        >
+          <input
+            ref="backupFileInput"
+            type="file"
+            accept="application/json,.json"
+            class="sr-only"
+            @change="onBackupFileChange"
+          />
+          <select v-model="backupMode" class="mac-select backup-mode-select">
+            <option value="merge">{{ zh ? '合并导入（推荐）' : 'Merge (Recommended)' }}</option>
+            <option value="overwrite">{{ zh ? '覆盖还原' : 'Overwrite' }}</option>
+          </select>
+          <button type="button" class="btn btn-outline" :disabled="backupImporting" @click="triggerBackupFileSelect">
+            {{ zh ? '选择备份文件' : 'Select JSON' }}
+          </button>
+        </ListItem>
+
+        <div v-if="pendingBackupSummary" class="backup-preview-bar">
+          <div class="backup-preview-meta">
+            <strong>{{ pendingBackupFileName }}</strong>
+            <span>
+              Claude {{ pendingBackupSummary.claudeCount }} ·
+              Codex {{ pendingBackupSummary.codexCount }} ·
+              Gemini {{ pendingBackupSummary.geminiCount }} ·
+              Image {{ pendingBackupSummary.gptImageCount }}
+              <template v-if="pendingBackupSummary.customPriceCount > 0">
+                · {{ zh ? '自定义定价' : 'Prices' }} {{ pendingBackupSummary.customPriceCount }}
+              </template>
+            </span>
+          </div>
+          <div class="backup-preview-actions">
+            <button type="button" class="btn btn-outline" :disabled="backupImporting" @click="clearPendingBackup">
+              {{ t('common.cancel') }}
+            </button>
+            <button type="button" class="btn btn-primary" :disabled="backupImporting" @click="handleConfirmImportBackup">
+              {{ backupImporting ? (zh ? '导入中...' : 'Importing...') : (zh ? '确认导入' : 'Confirm Import') }}
+            </button>
+          </div>
+        </div>
       </CollapsibleSection>
     </div>
   </div>
@@ -793,22 +842,49 @@ onMounted(async () => {
 
 <style scoped>
 h1 { margin: 0; color: var(--mac-text); font-size: 18px; font-weight: 600; }
-.general-page :deep(.mac-list-row) { box-sizing: border-box; padding-block: 4px; }
-input[type="number"] { width: 120px; }
+.general-page :deep(.mac-list-row) { box-sizing: border-box; padding-block: 6px; }
+input[type="number"] { width: 112px; }
 .webhook :deep(.mac-list-control) { flex: 1; min-width: 0; }
-.webhook .mac-select { min-width: 90px; }
+.webhook .mac-select { min-width: 88px; }
 .webhook input { flex: 1; min-width: 0; }
 .webhook textarea { font-family: var(--font-mono); }
 details { border-top: 1px solid var(--mac-divider); }
 summary { cursor: pointer; padding: 10px 14px; font-size: 13px; }
-.import-path-input { width: min(440px, 55vw); }
-.info-text { font-size: 12px; color: var(--mac-text-secondary); }
-.info-text.warning { color: #b45309; }
-html.dark .info-text.warning { color: #fbbf24; }
+.backup-mode-select { min-width: 146px; }
+.backup-preview-bar {
+  border-top: 1px solid var(--mac-divider);
+  padding: 10px 14px;
+  background: var(--mac-surface-strong);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+}
+.backup-preview-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.backup-preview-meta strong {
+  color: var(--mac-text);
+  font-family: var(--font-mono);
+  word-break: break-all;
+}
+.backup-preview-meta span {
+  color: var(--mac-text-secondary);
+}
+.backup-preview-actions {
+  display: inline-flex;
+  gap: 8px;
+}
 @media (max-width: 720px) {
   .webhook { flex-direction: column; align-items: stretch; gap: 6px; }
-  .webhook :deep(.mac-list-control) { flex-wrap: wrap; }
-  .webhook input { flex-basis: calc(100% - 110px); }
-  .general-page :deep(.mac-list-control) { flex-shrink: 1; min-width: 0; }
+  .webhook :deep(.mac-list-control) { flex-wrap: wrap; width: 100%; justify-content: flex-start; }
+  .webhook input { flex: 1 1 100%; width: 100%; }
+  .general-page :deep(.mac-list-row) { flex-wrap: wrap; gap: 8px; }
+  .general-page :deep(.mac-list-control) { flex-shrink: 1; min-width: 0; flex-wrap: wrap; }
 }
 </style>
