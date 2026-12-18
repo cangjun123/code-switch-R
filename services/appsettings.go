@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -15,12 +16,6 @@ const (
 	appSettingsFileName = "app.json"
 	oldSettingsDir      = ".codex-swtich"               // 旧的错误拼写
 	migrationMarkerFile = ".migrated-from-codex-swtich" // 迁移标记文件
-
-	// Codex capacity preflight wait bounds. The default preserves the current
-	// behaviour while preventing an accidental unbounded request hold.
-	CodexCapacityPreflightMinWaitSec     = 2
-	CodexCapacityPreflightMaxWaitSec     = 120
-	CodexCapacityPreflightDefaultWaitSec = 16
 )
 
 type AppSettings struct {
@@ -58,17 +53,16 @@ type AppSettings struct {
 	LogRefreshIntervalSec     int `json:"log_refresh_interval_sec"`
 	LogFastRefreshIntervalSec int `json:"log_fast_refresh_interval_sec"`
 
-	// Codex 降智检测：reasoning_tokens 恰好等于阈值时判定为降智，同 provider 自动重发
-	CodexDegradationResendEnabled   bool  `json:"codex_degradation_resend_enabled"`
-	CodexDegradationMaxResend       int   `json:"codex_degradation_max_resend"`
-	CodexDegradationReasoningTokens []int `json:"codex_degradation_reasoning_tokens"`
+	// 首包模型拦截和后台哨兵独立控制，容量错误预检始终启用。
+	CodexPreflightModelGuardEnabled bool `json:"codex_preflight_model_guard_enabled"`
+	CodexSentinelEnabled            bool `json:"codex_sentinel_enabled"`
+	CodexSentinelTriggerCount       int  `json:"codex_sentinel_trigger_count"`
+	CodexSentinelAutoQuarantine     bool `json:"codex_sentinel_auto_quarantine"`
+	CodexSentinelQuarantineMinutes  int  `json:"codex_sentinel_quarantine_minutes"`
 
 	// Codex 请求链路追踪：每个 Codex 请求在后台日志输出分段耗时（认证、
 	// quota 等待、调度、上游连接/上传、首 token 等）。默认关闭。
 	CodexTraceEnabled bool `json:"codex_trace_enabled"`
-
-	// Codex 容量预检最长等待时间（秒）。
-	CodexCapacityPreflightMaxWaitSec int `json:"codex_capacity_preflight_max_wait_sec"`
 }
 
 type persistedAppSettings struct {
@@ -91,73 +85,42 @@ type AppSettingsService struct {
 	mu               sync.Mutex
 	autoStartService *AutoStartService
 
-	// codexTrace 按 mtime+size 缓存已解析的开关值，供每请求热路径查询，
-	// 避免每个 Codex 请求都重读 app.json（与 ProviderService 缓存同模式，
-	// 进程内写路径主动失效；粒度局限见 providerservice.go 注释）。
-	traceCacheMu     sync.Mutex
-	traceCacheValue  bool
-	traceCacheModAt  time.Time
-	traceCacheSize   int64
-	traceCacheInited bool
+	// 追踪和防护共用配置快照，避免每次转发都读取并解析 app.json。
+	codexCache atomic.Pointer[codexSettingsSnapshot]
 }
 
-// loadCodexTraceFlag reads just the codex_trace_enabled flag from disk.  It must
-// be called with traceCacheMu held.
-func (as *AppSettingsService) loadCodexTraceFlag(info os.FileInfo) (bool, error) {
-	data, err := os.ReadFile(as.path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return false, nil
-		}
-		return false, err
-	}
-	if len(data) == 0 {
-		return false, nil
-	}
-	file := as.defaultSettingsFile()
-	if err := json.Unmarshal(data, &file); err != nil {
-		return false, err
-	}
-	return file.CodexTraceEnabled, nil
+type codexSettingsSnapshot struct {
+	info     os.FileInfo
+	settings AppSettings
 }
 
-// IsCodexTraceEnabled returns the codex_trace_enabled flag with an mtime+size
-// cache so per-request lookups skip the disk read when app.json is unchanged.
-func (as *AppSettingsService) IsCodexTraceEnabled() bool {
+func (as *AppSettingsService) codexSettings() AppSettings {
 	if as == nil {
-		return false
+		return defaultAppSettings(false)
 	}
+	prev := as.codexCache.Load()
 	info, err := os.Stat(as.path)
 	if err != nil {
-		// 文件缺失（未保存过设置）时按默认关闭处理，并让缓存跟随缺失状态。
-		as.traceCacheMu.Lock()
-		as.traceCacheValue = false
-		as.traceCacheModAt = time.Time{}
-		as.traceCacheInited = true
-		as.traceCacheMu.Unlock()
-		return false
+		return defaultAppSettings(false)
 	}
-	as.traceCacheMu.Lock()
-	defer as.traceCacheMu.Unlock()
-	if as.traceCacheInited && info.ModTime().Equal(as.traceCacheModAt) && info.Size() == as.traceCacheSize {
-		return as.traceCacheValue
+	if prev != nil && prev.info.ModTime().Equal(info.ModTime()) && prev.info.Size() == info.Size() {
+		return prev.settings
 	}
-	settings, err := as.loadCodexTraceFlag(info)
+	as.mu.Lock()
+	defer as.mu.Unlock()
+	file, err := as.loadFullLocked()
 	if err != nil {
-		// 解析失败保留上次值；首次失败按默认关闭。
-		if !as.traceCacheInited {
-			as.traceCacheValue = false
-			as.traceCacheModAt = info.ModTime()
-			as.traceCacheSize = info.Size()
-			as.traceCacheInited = true
+		if prev != nil {
+			return prev.settings
 		}
-		return as.traceCacheValue
+		return defaultAppSettings(false)
 	}
-	as.traceCacheValue = settings
-	as.traceCacheModAt = info.ModTime()
-	as.traceCacheSize = info.Size()
-	as.traceCacheInited = true
-	return as.traceCacheValue
+	as.codexCache.Store(&codexSettingsSnapshot{info, file.AppSettings})
+	return file.AppSettings
+}
+
+func (as *AppSettingsService) IsCodexTraceEnabled() bool {
+	return as.codexSettings().CodexTraceEnabled
 }
 
 func NewAppSettingsService(autoStartService *AutoStartService) *AppSettingsService {
@@ -263,6 +226,10 @@ func (as *AppSettingsService) defaultSettings() AppSettings {
 		}
 	}
 
+	return defaultAppSettings(autoStartEnabled)
+}
+
+func defaultAppSettings(autoStartEnabled bool) AppSettings {
 	return AppSettings{
 		ShowHeatmap:                true,
 		ShowHomeTitle:              true,
@@ -297,12 +264,12 @@ func (as *AppSettingsService) defaultSettings() AppSettings {
 		LogRefreshIntervalSec:     30,
 		LogFastRefreshIntervalSec: 3,
 
-		CodexDegradationResendEnabled:   false,
-		CodexDegradationMaxResend:       3,
-		CodexDegradationReasoningTokens: []int{516},
-
-		CodexTraceEnabled:                false,
-		CodexCapacityPreflightMaxWaitSec: CodexCapacityPreflightDefaultWaitSec,
+		CodexPreflightModelGuardEnabled: true,
+		CodexSentinelEnabled:            true,
+		CodexSentinelTriggerCount:       2,
+		CodexSentinelAutoQuarantine:     true,
+		CodexSentinelQuarantineMinutes:  60,
+		CodexTraceEnabled:               false,
 	}
 }
 
@@ -326,13 +293,6 @@ func (as *AppSettingsService) GetAppSettings() (AppSettings, error) {
 	}
 	if s.LogFastRefreshIntervalSec <= 0 {
 		s.LogFastRefreshIntervalSec = 3
-	}
-	if s.CodexCapacityPreflightMaxWaitSec == 0 {
-		s.CodexCapacityPreflightMaxWaitSec = CodexCapacityPreflightDefaultWaitSec
-	} else if s.CodexCapacityPreflightMaxWaitSec < CodexCapacityPreflightMinWaitSec {
-		s.CodexCapacityPreflightMaxWaitSec = CodexCapacityPreflightMinWaitSec
-	} else if s.CodexCapacityPreflightMaxWaitSec > CodexCapacityPreflightMaxWaitSec {
-		s.CodexCapacityPreflightMaxWaitSec = CodexCapacityPreflightMaxWaitSec
 	}
 	return s, nil
 }
@@ -366,13 +326,7 @@ func (as *AppSettingsService) SaveAppSettings(settings AppSettings) (AppSettings
 			}
 		}
 	}
-	if settings.CodexCapacityPreflightMaxWaitSec == 0 {
-		settings.CodexCapacityPreflightMaxWaitSec = CodexCapacityPreflightDefaultWaitSec
-	} else if settings.CodexCapacityPreflightMaxWaitSec < CodexCapacityPreflightMinWaitSec {
-		settings.CodexCapacityPreflightMaxWaitSec = CodexCapacityPreflightMinWaitSec
-	} else if settings.CodexCapacityPreflightMaxWaitSec > CodexCapacityPreflightMaxWaitSec {
-		settings.CodexCapacityPreflightMaxWaitSec = CodexCapacityPreflightMaxWaitSec
-	}
+	settings.normalizeCodexSentinel()
 
 	if err := as.saveLocked(settings); err != nil {
 		return settings, err
@@ -380,26 +334,15 @@ func (as *AppSettingsService) SaveAppSettings(settings AppSettings) (AppSettings
 	return settings, nil
 }
 
-// CodexCapacityPreflightMaxWait returns the configured capacity preflight
-// limit. It is intentionally read at request time so changing settings takes
-// effect for subsequent requests without restarting the service.
-func (as *AppSettingsService) CodexCapacityPreflightMaxWait() time.Duration {
-	if as == nil {
-		return time.Duration(CodexCapacityPreflightDefaultWaitSec) * time.Second
+func (s *AppSettings) normalizeCodexSentinel() {
+	if s.CodexSentinelTriggerCount <= 0 {
+		s.CodexSentinelTriggerCount = 2
 	}
-	settings, err := as.GetAppSettings()
-	if err != nil {
-		return time.Duration(CodexCapacityPreflightDefaultWaitSec) * time.Second
+	s.CodexSentinelTriggerCount = min(5, s.CodexSentinelTriggerCount)
+	if s.CodexSentinelQuarantineMinutes <= 0 {
+		s.CodexSentinelQuarantineMinutes = 60
 	}
-	seconds := settings.CodexCapacityPreflightMaxWaitSec
-	if seconds == 0 {
-		seconds = CodexCapacityPreflightDefaultWaitSec
-	} else if seconds < CodexCapacityPreflightMinWaitSec {
-		seconds = CodexCapacityPreflightMinWaitSec
-	} else if seconds > CodexCapacityPreflightMaxWaitSec {
-		seconds = CodexCapacityPreflightMaxWaitSec
-	}
-	return time.Duration(seconds) * time.Second
+	s.CodexSentinelQuarantineMinutes = min(4320, max(5, s.CodexSentinelQuarantineMinutes))
 }
 
 func (as *AppSettingsService) loadLocked() (AppSettings, error) {
@@ -461,6 +404,7 @@ func (as *AppSettingsService) loadFullLocked() (persistedAppSettings, error) {
 	if err := json.Unmarshal(data, &file); err != nil {
 		return file, err
 	}
+	file.normalizeCodexSentinel()
 	return file, nil
 }
 
@@ -473,5 +417,6 @@ func (as *AppSettingsService) saveFullLocked(file persistedAppSettings) error {
 	if err != nil {
 		return err
 	}
+	defer as.codexCache.Store(nil)
 	return os.WriteFile(as.path, data, 0o644)
 }

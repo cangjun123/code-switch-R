@@ -451,7 +451,6 @@ func TestCodexPromptCacheStickinessWithRoundRobin(t *testing.T) {
 			}
 			settings := previous
 			settings.EnableRoundRobin = true
-			settings.CodexDegradationResendEnabled = false
 			if _, err := relay.appSettings.SaveAppSettings(settings); err != nil {
 				t.Fatal(err)
 			}

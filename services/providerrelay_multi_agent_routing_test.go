@@ -206,7 +206,6 @@ func TestCodexMultiAgentNamespaceRoundRobinAppliesPerProviderModelMapping(t *tes
 	}
 	previousSettings := settings
 	settings.EnableRoundRobin = true
-	settings.CodexDegradationResendEnabled = false
 	if _, err := relay.appSettings.SaveAppSettings(settings); err != nil {
 		t.Fatalf("enable round robin: %v", err)
 	}

@@ -342,6 +342,7 @@ func (bs *BlacklistService) RecordFailure(platform string, providerName string) 
 				last_failure_at = ?,
 				blacklisted_at = ?,
 				blacklisted_until = ?,
+				quarantined = 0,
 				blacklist_level = ?,
 				auto_recovered = 0,
 				last_failure_window_start = ?
@@ -443,6 +444,7 @@ func (bs *BlacklistService) recordFailureFixedMode(platform string, providerName
 				last_failure_at = ?,
 				blacklisted_at = ?,
 				blacklisted_until = ?,
+				quarantined = 0,
 				auto_recovered = 0
 			WHERE id = ?
 		`, failureCount, now, blacklistedAt, blacklistedUntil, id)
@@ -495,15 +497,41 @@ func (bs *BlacklistService) getLevelDuration(level int, config *BlacklistLevelCo
 	}
 }
 
+// QuarantineProvider 立即隔离已确诊的渠道，独立于普通错误计数、阈值与拉黑模式。
+func (bs *BlacklistService) QuarantineProvider(platform, providerName string, durationMinutes int, reason string) (bool, error) {
+	if bs.isNeverBlacklist(platform, providerName) {
+		log.Printf("[Blacklist] %s/%s 已设置永不拉黑，跳过隔离", platform, providerName)
+		return false, nil
+	}
+	if durationMinutes <= 0 {
+		return false, fmt.Errorf("隔离时长必须为正数")
+	}
+	db, err := xdb.DB("default")
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	until := now.Add(time.Duration(durationMinutes) * time.Minute)
+	_, err = db.Exec(`
+		INSERT INTO provider_blacklist (platform, provider_name, blacklisted_at, blacklisted_until, last_failure_at, quarantined)
+		VALUES (?, ?, ?, ?, ?, 1)
+		ON CONFLICT(platform, provider_name) DO UPDATE SET
+			blacklisted_at = excluded.blacklisted_at,
+			blacklisted_until = excluded.blacklisted_until,
+			last_failure_at = excluded.last_failure_at,
+			quarantined = 1, auto_recovered = 0, last_recovered_at = NULL, last_degrade_hour = 0
+	`, platform, providerName, now, until, now)
+	if err != nil {
+		return false, fmt.Errorf("隔离渠道失败: %w", err)
+	}
+	log.Printf("[Blacklist] %s/%s 隔离 %d 分钟，原因=%s", platform, providerName, durationMinutes, reason)
+	return true, nil
+}
+
 // IsBlacklisted 检查 provider 是否在黑名单中
 func (bs *BlacklistService) IsBlacklisted(platform string, providerName string) (bool, *time.Time) {
 	// 永不拉黑的 provider 视作永远未拉黑（已有拉黑记录也立即免疫）
 	if bs.isNeverBlacklist(platform, providerName) {
-		return false, nil
-	}
-
-	// 如果拉黑功能已关闭，始终返回未拉黑
-	if !bs.settingsService.IsBlacklistEnabled() {
 		return false, nil
 	}
 
@@ -514,13 +542,14 @@ func (bs *BlacklistService) IsBlacklisted(platform string, providerName string) 
 	}
 
 	var blacklistedUntil sql.NullTime
+	var quarantined bool
 
 	// 移除 SQL 时间比较，改为 Go 代码判断（修复时区 bug）
 	err = db.QueryRow(`
-		SELECT blacklisted_until
+		SELECT blacklisted_until, quarantined
 		FROM provider_blacklist
 		WHERE platform = ? AND provider_name = ? AND blacklisted_until IS NOT NULL
-	`, platform, providerName).Scan(&blacklistedUntil)
+	`, platform, providerName).Scan(&blacklistedUntil, &quarantined)
 
 	if err == sql.ErrNoRows {
 		return false, nil
@@ -531,7 +560,7 @@ func (bs *BlacklistService) IsBlacklisted(platform string, providerName string) 
 
 	if blacklistedUntil.Valid {
 		// 使用 Go 代码比较时间（正确处理时区）
-		if blacklistedUntil.Time.After(time.Now()) {
+		if blacklistedUntil.Time.After(time.Now()) && (quarantined || bs.settingsService.IsBlacklistEnabled()) {
 			return true, &blacklistedUntil.Time
 		}
 	}
@@ -566,6 +595,7 @@ func (bs *BlacklistService) ManualUnblockAndReset(platform string, providerName 
 		UPDATE provider_blacklist
 		SET blacklisted_at = NULL,
 			blacklisted_until = NULL,
+			quarantined = 0,
 			failure_count = 0,
 			last_recovered_at = ?,
 			last_degrade_hour = 0,
@@ -699,6 +729,7 @@ func (bs *BlacklistService) AutoRecoverExpired() error {
 		err := GlobalDBQueue.Exec(`
 			UPDATE provider_blacklist
 			SET auto_recovered = 1,
+				quarantined = 0,
 				failure_count = 0,
 				last_recovered_at = ?,
 				last_degrade_hour = 0

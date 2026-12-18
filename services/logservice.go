@@ -97,6 +97,7 @@ func (ls *LogService) ListRequestLogs(platform string, provider string, limit in
 			ReasoningTokens:       record.GetInt("reasoning_tokens"),
 			CreatedAt:             createdAt,
 			IsStream:              record.GetBool("is_stream"),
+			IsDegraded:            record.GetBool("is_degraded"),
 			DurationSec:           record.GetFloat64("duration_sec"),
 			FirstTokenDurationSec: record.GetFloat64("first_token_duration_sec"),
 			ClientIP:              record.GetString("client_ip"),

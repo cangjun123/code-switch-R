@@ -15,6 +15,8 @@ import (
 	"codeswitch/services/modeltrace"
 )
 
+const codexDesktopUserAgent = "Codex Desktop/0.147.0-alpha.1.2 (Windows 10.0.26200; x86_64) unknown (codex_exec; 0.147.0-alpha.1.2)"
+
 // ModelTraceService 模型真伪检测服务：
 // 向指定 provider 的指定模型发送一条数值生成挑战，从数字分布指纹归因模型身份，
 // top-1 与用户选择的模型不一致时判定为疑似偷换。
@@ -614,7 +616,7 @@ func (mts *ModelTraceService) requestStandardChallenge(parent context.Context, p
 	}
 	req.Header.Set("Content-Type", "application/json")
 	// 伪装成真实客户端 UA，避免被 Cloudflare/WAF 拦截
-	req.Header.Set("User-Agent", "Codex Desktop/0.147.0-alpha.1.2 (Windows 10.0.26200; x86_64) unknown (codex_exec; 0.147.0-alpha.1.2)")
+	req.Header.Set("User-Agent", codexDesktopUserAgent)
 	if provider.APIKey != "" {
 		headerName, headerValue := completionAuthHeader(authType, provider.APIKey)
 		req.Header.Set(headerName, headerValue)

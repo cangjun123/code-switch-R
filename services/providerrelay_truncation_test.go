@@ -10,7 +10,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/daodao97/xgo/xrequest"
 	"github.com/gin-gonic/gin"
 )
 
@@ -99,52 +98,6 @@ func TestForwardRequest_CompletedStreamReturnsNil(t *testing.T) {
 	}
 }
 
-// ==================== forwardCodexWithDegradationRetry 集成测试 ====================
-
-// runDegradationTruncationRetry 降智检测开启（但特征值永不命中）下，最终尝试返回截断流。
-func runDegradationTruncationRetry(t *testing.T, maxResend int, sseBody string) (bool, error, *httptest.ResponseRecorder) {
-	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte(sseBody))
-	}))
-	defer server.Close()
-
-	gin.SetMode(gin.TestMode)
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	body := []byte(`{"model":"gpt-5-codex","input":"hi","stream":true}`)
-	c.Request = httptest.NewRequest(http.MethodPost, "/responses", bytes.NewReader(body))
-
-	prs, _ := newDegradationTestRelay(t, maxResend, []int{516})
-	provider := Provider{Name: "truncation-buffered", APIURL: server.URL}
-	headers := map[string]string{"Content-Type": "application/json"}
-	ok, err := prs.forwardCodexWithDegradationRetry(c, provider, "/responses", nil, headers, body, true, "gpt-5-codex")
-	return ok, err, rec
-}
-
-func TestForwardCodexWithDegradationRetry_TruncatedStreamReturnsSentinel(t *testing.T) {
-	ok, err, rec := runDegradationTruncationRetry(t, 1, truncatedCodexSSE())
-	if !ok {
-		t.Fatalf("ok=false（截断时缓冲内容已发出应仍视为 ok=true）, err=%v", err)
-	}
-	if !errors.Is(err, errStreamTruncated) {
-		t.Fatalf("err=%v, want errStreamTruncated", err)
-	}
-	if !strings.Contains(rec.Body.String(), "response.output_text.delta") {
-		t.Fatalf("客户端应收到已写出的截断流, got %q", rec.Body.String())
-	}
-}
-
-func TestForwardCodexWithDegradationRetry_CompletedStreamReturnsNil(t *testing.T) {
-	// 回归：带 response.completed 的完整流不受截断检测影响
-	ok, err, _ := runDegradationTruncationRetry(t, 1, string(codexSSE(800)))
-	if !ok || err != nil {
-		t.Fatalf("完整流应返回 (true, nil), got (%v, %v)", ok, err)
-	}
-}
-
 // ==================== observation 对真实截断流的判定 ====================
 
 // TestObservationDetectsTruncationOverStream 验证 hook 链对截断流的实际累计结果：
@@ -185,7 +138,3 @@ func TestStreamTruncatedSentinelIsStable(t *testing.T) {
 	}
 	wg.Wait()
 }
-
-// ==================== xrequest.Response 构造工具 ====================
-
-var _ = xrequest.NewResponse // 保持导入（供后续扩展使用同款构造方式）

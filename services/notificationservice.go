@@ -135,6 +135,29 @@ func (ns *NotificationService) NotifyProviderBlacklisted(platform, providerName 
 	}()
 }
 
+// NotifyCodexDegradation 在哨兵的后台任务中执行。即使关闭 Webhook，也让前端及时刷新隔离状态。
+func (ns *NotificationService) NotifyCodexDegradation(providerName, model, triggerReason string, wrongAnswers []int, quarantined bool, quarantineMinutes int) {
+	if ns.emitter != nil {
+		ns.emitter.Emit("codex:sentinel_degraded", map[string]any{
+			"platform": ProviderKindCodex, "providerName": providerName, "model": model,
+			"triggerReason": triggerReason, "wrongAnswers": wrongAnswers,
+			"quarantined": quarantined, "quarantineMinutes": quarantineMinutes,
+			"timestamp": time.Now().UnixMilli(),
+		})
+	}
+	if !ns.isEnabled() {
+		return
+	}
+	state := "未自动隔离"
+	if quarantined {
+		state = fmt.Sprintf("已自动隔离 %d 分钟", quarantineMinutes)
+	}
+	content := fmt.Sprintf("渠道：%s\n检测模型：%s\n触发信号：%s\n糖果题连续两次答错：%v（正确答案 21）\n隔离状态：%s", providerName, model, triggerReason, wrongAnswers, state)
+	if err := ns.sendWebhookNotification("⚠️ Codex 盘中降智告警", content); err != nil {
+		log.Printf("[Codex Sentinel] 发送告警失败: %v", err)
+	}
+}
+
 func (ns *NotificationService) TestWebhookNotification() error {
 	if ns == nil || ns.appSettings == nil {
 		return fmt.Errorf("通知服务未初始化")

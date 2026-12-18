@@ -80,17 +80,17 @@ func TestCodexFixedModeImmediateFailover(t *testing.T) {
 	const snapshot = "gpt-6.3-astra-2026-10-01"
 	for _, tc := range []struct {
 		name                       string
-		stream, buffered           bool
+		stream                     bool
 		status                     int
 		body, responseModel, limit string
 	}{
-		{"sse-model", true, false, 200, "data: " + `{"type":"response.created","response":{"model":"gpt-5.6-luna"},"model":"gpt-6.3-astra"}` + "\n\n", "gpt-5.6-luna", ""},
-		{"json-model", false, true, 200, `{"model":"gpt-5.6-luna","status":"completed"}`, "gpt-5.6-luna", ""},
-		{"sse-pool", true, true, 200, "data: " + `{"type":"response.created","response":{"model":"gpt-6.3-astra"}}` + "\n\ndata: " + `{"type":"response.in_progress","response":{"rate_limits":[{"limit_name":"standard"},{"limit_name":"luna_reserve"}]}}` + "\n\n", "gpt-6.3-astra", "luna_reserve"},
-		{"json-pool", false, false, 200, `{"model":"gpt-6.3-astra","rate_limits":{"limit_name":"luna_reserve"}}`, "gpt-6.3-astra", "luna_reserve"},
-		{"overload", true, true, 200, codexCapacitySSE("server_is_overloaded", "busy"), "", ""},
-		{"429", false, false, 429, `{"error":"too many requests to decode encrypted content"}`, "", ""},
-		{"429-empty", false, true, 429, "", "", ""},
+		{"sse-model", true, 200, "data: " + `{"type":"response.created","response":{"model":"gpt-5.6-luna"},"model":"gpt-6.3-astra"}` + "\n\n", "gpt-5.6-luna", ""},
+		{"json-model", false, 200, `{"model":"gpt-5.6-luna","status":"completed"}`, "gpt-5.6-luna", ""},
+		{"sse-pool", true, 200, "data: " + `{"type":"response.created","response":{"model":"gpt-6.3-astra"}}` + "\n\ndata: " + `{"type":"response.in_progress","response":{"rate_limits":[{"limit_name":"standard"},{"limit_name":"luna_reserve"}]}}` + "\n\n", "gpt-6.3-astra", "luna_reserve"},
+		{"json-pool", false, 200, `{"model":"gpt-6.3-astra","rate_limits":{"limit_name":"luna_reserve"}}`, "gpt-6.3-astra", "luna_reserve"},
+		{"overload", true, 200, codexCapacitySSE("server_is_overloaded", "busy"), "", ""},
+		{"429", false, 429, `{"error":"too many requests to decode encrypted content"}`, "", ""},
+		{"429-empty", false, 429, "", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			providers, relay := newTestRelayService(t)
@@ -103,8 +103,8 @@ func TestCodexFixedModeImmediateFailover(t *testing.T) {
 			setNamespaceRoutingDBSetting(t, "blacklist_level_enabled", "false")
 			setNamespaceRoutingDBSetting(t, "blacklist_failure_threshold", "3")
 			setNamespaceRoutingRetryWait(t, relay.blacklistService.settingsService, 0)
-			setCapacityTestDegradation(t, relay, tc.buffered)
-			if !relay.blacklistService.ShouldUseFixedMode() || shouldDetectCodexDegradation(relay.appSettings, ProviderKindCodex, "/responses") != tc.buffered {
+			disableCapacityTestRoundRobin(t, relay)
+			if !relay.blacklistService.ShouldUseFixedMode() {
 				t.Fatal("unexpected retry settings")
 			}
 			name := "preflight-" + tc.name

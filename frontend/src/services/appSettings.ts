@@ -32,11 +32,12 @@ export type AppSettings = {
   notification_webhook_body: string
   log_refresh_interval_sec: number // 日志页默认轮询间隔（秒）
   log_fast_refresh_interval_sec: number // 日志页有活动请求时的快轮询间隔（秒）
-  codex_degradation_resend_enabled: boolean
-  codex_degradation_max_resend: number
-  codex_degradation_reasoning_tokens: number[]
+  codex_preflight_model_guard_enabled: boolean
+  codex_sentinel_enabled: boolean
+  codex_sentinel_trigger_count: number
+  codex_sentinel_auto_quarantine: boolean
+  codex_sentinel_quarantine_minutes: number
   codex_trace_enabled: boolean
-  codex_capacity_preflight_max_wait_sec: number
 }
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -71,11 +72,12 @@ const DEFAULT_SETTINGS: AppSettings = {
   notification_webhook_body: '{\n  "message": "{content}",\n  "title": "{title}"\n}',
   log_refresh_interval_sec: 30,
   log_fast_refresh_interval_sec: 3,
-  codex_degradation_resend_enabled: false,
-  codex_degradation_max_resend: 3,
-  codex_degradation_reasoning_tokens: [516],
+  codex_preflight_model_guard_enabled: true,
+  codex_sentinel_enabled: true,
+  codex_sentinel_trigger_count: 2,
+  codex_sentinel_auto_quarantine: true,
+  codex_sentinel_quarantine_minutes: 60,
   codex_trace_enabled: false,
-  codex_capacity_preflight_max_wait_sec: 16,
 }
 
 export const fetchAppSettings = async (): Promise<AppSettings> => {

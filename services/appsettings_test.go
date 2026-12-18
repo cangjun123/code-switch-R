@@ -1,9 +1,10 @@
 package services
 
 import (
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 )
 
 func newAppSettingsTestService(t *testing.T) *AppSettingsService {
@@ -11,53 +12,59 @@ func newAppSettingsTestService(t *testing.T) *AppSettingsService {
 	return &AppSettingsService{path: filepath.Join(t.TempDir(), "app.json")}
 }
 
-func TestCodexCapacityPreflightWaitDefaultsAndRoundTrip(t *testing.T) {
+func TestCodexGuardSettingsMigration(t *testing.T) {
 	as := newAppSettingsTestService(t)
-	settings, err := as.GetAppSettings()
-	if err != nil {
-		t.Fatalf("GetAppSettings: %v", err)
+	checkDefaults := func() {
+		t.Helper()
+		s, err := as.GetAppSettings()
+		if err != nil || !s.CodexPreflightModelGuardEnabled || !s.CodexSentinelEnabled ||
+			s.CodexSentinelTriggerCount != 2 || !s.CodexSentinelAutoQuarantine || s.CodexSentinelQuarantineMinutes != 60 {
+			t.Fatalf("unexpected defaults: %+v, err=%v", s, err)
+		}
 	}
-	if settings.CodexCapacityPreflightMaxWaitSec != CodexCapacityPreflightDefaultWaitSec {
-		t.Fatalf("default wait = %d, want %d", settings.CodexCapacityPreflightMaxWaitSec, CodexCapacityPreflightDefaultWaitSec)
+	checkDefaults()
+	legacy := `{"codex_degradation_resend_enabled":true,"codex_degradation_max_resend":4,"codex_degradation_reasoning_tokens":[516],"codex_capacity_preflight_max_wait_sec":30,"codex_trace_enabled":true}`
+	if err := os.WriteFile(as.path, []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
 	}
-	if got := as.CodexCapacityPreflightMaxWait(); got != 16*time.Second {
-		t.Fatalf("getter wait = %s, want 16s", got)
+	checkDefaults()
+	s := as.codexSettings()
+	if !s.CodexSentinelEnabled || !s.CodexTraceEnabled {
+		t.Fatal("legacy settings not applied to relay")
 	}
-
-	settings.CodexCapacityPreflightMaxWaitSec = 30
-	saved, err := as.SaveAppSettings(settings)
-	if err != nil {
-		t.Fatalf("SaveAppSettings: %v", err)
+	s.CodexPreflightModelGuardEnabled = false
+	s.CodexSentinelEnabled = false
+	s.CodexSentinelAutoQuarantine = false
+	s.CodexSentinelTriggerCount = 4
+	s.CodexSentinelQuarantineMinutes = 45
+	if _, err := as.SaveAppSettings(s); err != nil {
+		t.Fatal(err)
 	}
-	if saved.CodexCapacityPreflightMaxWaitSec != 30 {
-		t.Fatalf("saved wait = %d, want 30", saved.CodexCapacityPreflightMaxWaitSec)
+	if got, err := as.GetAppSettings(); err != nil || got != s || as.codexSettings() != s {
+		t.Fatalf("settings round trip: %+v, err=%v", got, err)
 	}
-	if got := as.CodexCapacityPreflightMaxWait(); got != 30*time.Second {
-		t.Fatalf("getter wait = %s, want 30s", got)
+	raw, err := os.ReadFile(as.path)
+	if err != nil || strings.Contains(string(raw), "codex_degradation_") || strings.Contains(string(raw), "codex_capacity_preflight_") {
+		t.Fatalf("legacy keys after save: %s, err=%v", raw, err)
 	}
 }
 
-func TestCodexCapacityPreflightWaitClampsInvalidValues(t *testing.T) {
+func TestCodexSentinelSettingsNormalization(t *testing.T) {
 	as := newAppSettingsTestService(t)
-	settings := as.defaultSettings()
-	settings.CodexCapacityPreflightMaxWaitSec = 1
-	saved, err := as.SaveAppSettings(settings)
-	if err != nil {
-		t.Fatalf("SaveAppSettings low value: %v", err)
-	}
-	if saved.CodexCapacityPreflightMaxWaitSec != CodexCapacityPreflightMinWaitSec {
-		t.Fatalf("low value saved as %d, want min %d", saved.CodexCapacityPreflightMaxWaitSec, CodexCapacityPreflightMinWaitSec)
-	}
-
-	settings.CodexCapacityPreflightMaxWaitSec = 999
-	saved, err = as.SaveAppSettings(settings)
-	if err != nil {
-		t.Fatalf("SaveAppSettings high value: %v", err)
-	}
-	if saved.CodexCapacityPreflightMaxWaitSec != CodexCapacityPreflightMaxWaitSec {
-		t.Fatalf("high value saved as %d, want max %d", saved.CodexCapacityPreflightMaxWaitSec, CodexCapacityPreflightMaxWaitSec)
-	}
-	if got := as.CodexCapacityPreflightMaxWait(); got != 120*time.Second {
-		t.Fatalf("getter wait = %s, want 120s", got)
+	for _, tc := range []struct{ count, minutes, wantCount, wantMinutes int }{
+		{0, 0, 2, 60}, {-1, -5, 2, 60}, {1, 1, 1, 5}, {5, 4320, 5, 4320}, {6, 4321, 5, 4320},
+	} {
+		s := as.defaultSettings()
+		s.CodexSentinelTriggerCount, s.CodexSentinelQuarantineMinutes = tc.count, tc.minutes
+		if err := as.saveLocked(s); err != nil {
+			t.Fatal(err)
+		}
+		got, err := as.GetAppSettings()
+		if err != nil || got.CodexSentinelTriggerCount != tc.wantCount || got.CodexSentinelQuarantineMinutes != tc.wantMinutes {
+			t.Fatalf("load %+v: %+v, err=%v", tc, got, err)
+		}
+		if saved, err := as.SaveAppSettings(s); err != nil || saved != got {
+			t.Fatalf("save %+v: %+v, err=%v", tc, saved, err)
+		}
 	}
 }
