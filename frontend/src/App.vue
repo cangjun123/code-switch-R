@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
-import { RouterView, useRoute } from 'vue-router'
+import { RouterView } from 'vue-router'
 import AdminAccessGate from './components/Auth/AdminAccessGate.vue'
 import Sidebar from './components/Sidebar.vue'
 import { refreshAdminAuthStatus, useAdminAuthState } from './services/adminAuth'
@@ -8,15 +8,12 @@ import { refreshAdminAuthStatus, useAdminAuthState } from './services/adminAuth'
 const applyTheme = () => {
   const userTheme = localStorage.getItem('theme')
   const systemPrefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches
-
-  const isDark = userTheme === 'dark' || (!userTheme && systemPrefersDark)
-
+  const isDark = userTheme === 'dark' || ((!userTheme || userTheme === 'systemdefault') && systemPrefersDark)
   document.documentElement.classList.toggle('dark', isDark)
 }
 
 const authState = useAdminAuthState()
-const route = useRoute()
-const isTray = computed(() => route.path === '/tray')
+const isBootChecking = computed(() => !authState.ready)
 const canRenderApp = computed(() => authState.ready && authState.authenticated)
 
 let mediaQuery: MediaQueryList | null = null
@@ -54,12 +51,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <AdminAccessGate v-if="!canRenderApp" />
-  <div v-else-if="isTray" class="tray-layout">
-    <RouterView v-slot="{ Component }">
-      <component :is="Component" />
-    </RouterView>
+  <div v-if="isBootChecking" class="boot-check-shell" aria-live="polite">
+    <div class="boot-brand">
+      <span class="boot-spinner" aria-hidden="true"></span>
+      <span class="boot-title">CodeSwitch R</span>
+    </div>
   </div>
+  <AdminAccessGate v-else-if="!canRenderApp" />
   <div v-else class="app-layout">
     <Sidebar />
     <main class="main-content">
@@ -73,10 +71,40 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.tray-layout {
+.boot-check-shell {
+  min-height: 100vh;
   width: 100vw;
-  height: 100vh;
-  overflow: hidden;
+  display: grid;
+  place-items: center;
+  background: var(--app-background);
+}
+
+.boot-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--mac-surface);
+  border: 1px solid var(--mac-border);
+  color: var(--mac-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.boot-spinner {
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--mac-accent) 22%, transparent);
+  border-top-color: var(--mac-accent);
+  animation: boot-spin 0.8s linear infinite;
+}
+
+@keyframes boot-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .app-layout {
@@ -89,14 +117,14 @@ onBeforeUnmount(() => {
 
 .main-content {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   background: var(--mac-bg);
 }
 
-/* 移动端：给顶部汉堡按钮顶栏留出空间（桌面端不触发） */
 @media (max-width: 768px) {
   .main-content {
-    padding-top: 48px;
+    padding-top: 44px;
   }
 }
 </style>

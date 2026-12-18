@@ -681,15 +681,15 @@ onMounted(() => {
 }
 
 /* 深色模式适配 */
-:global(.dark) .config-textarea {
+html.dark .config-textarea {
   background: var(--mac-surface-strong);
 }
 
-:global(.dark) .tab-format {
+html.dark .tab-format {
   background: rgba(255, 255, 255, 0.1);
 }
 
-:global(.dark) .locked-fields-hint {
+html.dark .locked-fields-hint {
   background: rgba(245, 158, 11, 0.15);
 }
 </style>

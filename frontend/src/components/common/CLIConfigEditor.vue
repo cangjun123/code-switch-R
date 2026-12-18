@@ -1706,7 +1706,7 @@ onUnmounted(() => {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
-:global(.dark) .cli-tab-btn.selected {
+html.dark .cli-tab-btn.selected {
   background: var(--mac-accent);
 }
 
@@ -1836,19 +1836,19 @@ onUnmounted(() => {
 }
 
 /* 深色模式适配 */
-:global(.dark) .cli-field-input {
+html.dark .cli-field-input {
   background: var(--mac-surface-strong);
 }
 
-:global(.dark) .cli-field-textarea {
+html.dark .cli-field-textarea {
   background: var(--mac-surface-strong);
 }
 
-:global(.dark) .cli-field-input.disabled {
+html.dark .cli-field-input.disabled {
   background: var(--mac-bg);
 }
 
-:global(.dark) .cli-preview-textarea {
+html.dark .cli-preview-textarea {
   background: var(--mac-surface-strong);
 }
 </style>

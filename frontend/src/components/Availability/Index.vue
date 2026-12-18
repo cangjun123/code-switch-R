@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, onActivated, onDeactivated, computed } from 'vue'
+import BaseModal from '../common/BaseModal.vue'
+import BaseButton from '../common/BaseButton.vue'
+import InfoTip from '../common/InfoTip.vue'
 import { useI18n } from 'vue-i18n'
 import {
   getLatestResults,
@@ -13,11 +16,10 @@ import {
   getNextPollIn,
   ProviderTimeline,
   HealthStatus,
-  formatStatus,
-  getStatusColor,
 } from '../../services/healthcheck'
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const zh = computed(() => locale.value.startsWith('zh'))
 
 // 状态
 const loading = ref(true)
@@ -46,44 +48,33 @@ const configForm = ref({
   stream: false,
 })
 
-// 刷新定时器
-let refreshTimer: ReturnType<typeof setInterval> | null = null
 let countdownTimer: ReturnType<typeof setInterval> | null = null
+let timerVersion = 0
+let pageActive = false
 
-// 计算属性：状态统计
+const statusLabels = computed(() => ({
+  operational: t('availability.stats.operational'),
+  degraded: t('availability.stats.degraded'),
+  failed: t('availability.stats.failed'),
+  pending: zh.value ? '等待首次检测' : 'Awaiting first check',
+  disabled: t('availability.notMonitored'),
+}))
+
+function resultStatus(status: string) {
+  if (status === HealthStatus.OPERATIONAL || status === HealthStatus.DEGRADED) return status
+  return 'failed'
+}
+
+function monitorStatus(timeline: ProviderTimeline) {
+  if (!timeline.availabilityMonitorEnabled) return 'disabled'
+  return timeline.latest ? resultStatus(timeline.latest.status) : 'pending'
+}
+
 const statusStats = computed(() => {
-  const stats = {
-    operational: 0,
-    degraded: 0,
-    failed: 0,
-    disabled: 0,
-    total: 0,
+  const stats = { operational: 0, degraded: 0, failed: 0, pending: 0, disabled: 0 }
+  for (const group of Object.values(timelines.value)) {
+    for (const timeline of group || []) stats[monitorStatus(timeline)]++
   }
-
-  for (const platform of Object.keys(timelines.value)) {
-    for (const timeline of timelines.value[platform] || []) {
-      stats.total++
-      if (!timeline.availabilityMonitorEnabled) {
-        stats.disabled++
-      } else if (timeline.latest) {
-        switch (timeline.latest.status) {
-          case HealthStatus.OPERATIONAL:
-            stats.operational++
-            break
-          case HealthStatus.DEGRADED:
-            stats.degraded++
-            break
-          case HealthStatus.FAILED:
-          case HealthStatus.VALIDATION_ERROR:
-            stats.failed++
-            break
-        }
-      } else {
-        stats.disabled++
-      }
-    }
-  }
-
   return stats
 })
 
@@ -172,58 +163,48 @@ async function enableMonitoringAndEdit(platform: string, timeline: ProviderTimel
 function formatTime(dateStr: string): string {
   if (!dateStr) return '-'
   const date = new Date(dateStr)
-  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  return date.toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
 // 格式化上次更新时间
 function formatLastUpdated(): string {
   if (!lastUpdated.value) return '-'
-  return lastUpdated.value.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+  return lastUpdated.value.toLocaleTimeString(locale.value, { hour: '2-digit', minute: '2-digit', second: '2-digit' })
 }
 
-// 从后端取真实剩余秒数并同步到倒计时显示
-async function syncNextRefreshFromBackend() {
-  try {
-    const remaining = await getNextPollIn()
-    if (typeof remaining === 'number' && remaining >= 0) {
-      nextRefreshIn.value = remaining
-      return true
-    }
-  } catch (e) {
-    console.warn('[Availability] GetNextPollIn 调用失败，倒计时回退到固定间隔。可能是后端版本旧或 RPC 异常:', e)
-  }
-  return false
-}
-
-// 启动刷新定时器（与后端真实节奏对齐：倒计时归零时刷新并重新校准）
 async function startRefreshTimer() {
-  await syncNextRefreshFromBackend()
-  if (nextRefreshIn.value <= 0) {
-    nextRefreshIn.value = pollIntervalCurrent.value
+  stopRefreshTimer()
+  if (!pageActive) return
+  const version = timerVersion
+  const syncCountdown = async () => {
+    let remaining = 0
+    try {
+      remaining = await getNextPollIn()
+    } catch (error) {
+      console.warn('Failed to sync poll countdown', error)
+    }
+    if (version === timerVersion) {
+      nextRefreshIn.value = remaining > 0 ? remaining : pollIntervalCurrent.value
+    }
   }
 
+  await syncCountdown()
+  // The page may have been deactivated or the interval changed during the RPC.
+  if (version !== timerVersion) return
+  let syncing = false
   countdownTimer = setInterval(async () => {
-    if (nextRefreshIn.value > 0) {
-      nextRefreshIn.value--
-    }
-    // 倒计时归零：刷新数据并从后端重新取剩余值校准
-    if (nextRefreshIn.value <= 0) {
-      await loadData()
-      await syncNextRefreshFromBackend()
-    }
+    if (syncing || --nextRefreshIn.value > 0) return
+    syncing = true
+    await loadData()
+    if (version === timerVersion) await syncCountdown()
+    syncing = false
   }, 1000)
 }
 
-// 停止定时器
-function stopTimers() {
-  if (refreshTimer) {
-    clearInterval(refreshTimer)
-    refreshTimer = null
-  }
-  if (countdownTimer) {
-    clearInterval(countdownTimer)
-    countdownTimer = null
-  }
+function stopRefreshTimer() {
+  timerVersion++
+  if (countdownTimer !== null) clearInterval(countdownTimer)
+  countdownTimer = null
 }
 
 // 打开配置编辑弹窗
@@ -283,8 +264,7 @@ async function savePollInterval() {
     await loadPollInterval()
     await loadData()
     // 间隔已变，重启前端刷新定时器
-    stopTimers()
-    startRefreshTimer()
+    void startRefreshTimer()
   } catch (error) {
     console.error('Failed to save poll interval:', error)
   } finally {
@@ -315,375 +295,204 @@ const handleProvidersUpdated = () => {
   void loadData()
 }
 
-onMounted(async () => {
-  await loadData()
-  await loadPollInterval()
-  startRefreshTimer()
-
+function activatePage() {
+  if (pageActive) return
+  pageActive = true
   window.addEventListener('providers-updated', handleProvidersUpdated)
-})
-
-onActivated(() => {
   void loadData()
-  startRefreshTimer()
-})
+  void loadPollInterval().then(startRefreshTimer)
+}
 
-onDeactivated(() => {
-  stopTimers()
-})
-
-onUnmounted(() => {
+function deactivatePage() {
+  pageActive = false
   window.removeEventListener('providers-updated', handleProvidersUpdated)
-  stopTimers()
-})
+  stopRefreshTimer()
+}
+
+onMounted(activatePage)
+onActivated(activatePage)
+onDeactivated(deactivatePage)
+onUnmounted(deactivatePage)
+
+function configSummary({ availabilityConfig: cfg }: ProviderTimeline) {
+  return [
+    t('availability.currentModel') + ' · ' + displayConfigValue(cfg?.testModel, t('availability.defaultModel')),
+    t('availability.currentEndpoint') + ' · ' + displayConfigValue(cfg?.testEndpoint, t('availability.defaultEndpoint')),
+    t('availability.currentTimeout') + ' · ' + (cfg?.timeout || 15000) + ' ms',
+  ].join('\n')
+}
 </script>
 
 <template>
-  <div class="availability-page p-6">
-    <!-- 页面标题 -->
-    <div class="flex items-center justify-between mb-6 flex-wrap gap-3">
-      <div>
-        <h1 class="text-2xl font-semibold text-[var(--mac-text)]">
-          {{ t('availability.title') }}
-        </h1>
-        <p class="text-sm text-[var(--mac-text-secondary)] mt-1">
-          {{ t('availability.subtitle') }}
-        </p>
+  <div class="availability-page">
+    <header>
+      <h1>{{ t('availability.title') }}</h1>
+      <div class="stats">
+        <span v-for="(count, status) in statusStats" :key="status" :class="status">
+          {{ statusLabels[status] }} <strong>{{ count }}</strong>
+        </span>
       </div>
-      <div class="flex items-center gap-3">
-        <button
-          @click="refreshAll"
-          :disabled="refreshing"
-          class="px-6 py-3 text-base font-semibold bg-gradient-to-r from-blue-600 to-indigo-600 text-white rounded-xl shadow-lg hover:shadow-xl hover:scale-105 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-        >
-          <span v-if="refreshing">🔄 {{ t('availability.refreshing') }}</span>
-          <span v-else>⚡ {{ t('availability.refreshAll') }}</span>
-        </button>
-      </div>
-    </div>
+      <BaseButton :disabled="refreshing" @click="refreshAll">{{ t(refreshing ? 'availability.refreshing' : 'availability.refreshAll') }}</BaseButton>
+    </header>
+    <form class="poll-controls mac-panel" @submit.prevent="savePollInterval">
+      <label for="interval">{{ t('availability.settings.pollInterval') }}</label>
+      <InfoTip :text="t('availability.settings.pollIntervalHint')" />
+      <input id="interval" v-model.number="pollIntervalInput" type="number" class="base-input" required
+        :min="MIN_POLL_INTERVAL" :max="MAX_POLL_INTERVAL" />
+      {{ t('availability.settings.seconds') }}
+      <BaseButton variant="outline" type="submit"
+        :disabled="savingInterval || pollIntervalInput < MIN_POLL_INTERVAL || pollIntervalInput > MAX_POLL_INTERVAL">
+        {{ t(savingInterval ? 'common.saving' : 'common.save') }}
+      </BaseButton>
+      <span class="updated">{{ t('availability.lastUpdate') }} {{ formatLastUpdated() }}</span>
+      <span v-if="pollingRunning">{{ t('availability.nextRefresh') }} {{ nextRefreshIn }}s</span>
+      <span v-else class="degraded">{{ t('availability.autoMonitorOff') }}</span>
+    </form>
 
-    <!-- 状态概览 -->
-    <div class="grid grid-cols-4 stat-grid-4 gap-4 mb-6">
-      <div class="stat-card bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-xl p-4">
-        <div class="text-3xl font-bold text-green-600 dark:text-green-400">{{ statusStats.operational }}</div>
-        <div class="text-sm text-green-700 dark:text-green-300">{{ t('availability.stats.operational') }}</div>
-      </div>
-      <div class="stat-card bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-xl p-4">
-        <div class="text-3xl font-bold text-yellow-600 dark:text-yellow-400">{{ statusStats.degraded }}</div>
-        <div class="text-sm text-yellow-700 dark:text-yellow-300">{{ t('availability.stats.degraded') }}</div>
-      </div>
-      <div class="stat-card bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl p-4">
-        <div class="text-3xl font-bold text-red-600 dark:text-red-400">{{ statusStats.failed }}</div>
-        <div class="text-sm text-red-700 dark:text-red-300">{{ t('availability.stats.failed') }}</div>
-      </div>
-      <div class="stat-card bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl p-4">
-        <div class="text-3xl font-bold text-gray-600 dark:text-gray-400">{{ statusStats.disabled }}</div>
-        <div class="text-sm text-gray-700 dark:text-gray-300">{{ t('availability.stats.disabled') }}</div>
-      </div>
-    </div>
-
-    <!-- 刷新状态 -->
-    <div class="flex items-center justify-between text-sm text-[var(--mac-text-secondary)] mb-4">
-      <span>{{ t('availability.lastUpdate') }}: {{ formatLastUpdated() }}</span>
-      <span v-if="pollingRunning">{{ t('availability.nextRefresh') }}: {{ nextRefreshIn }}s</span>
-      <span v-else class="text-yellow-600 dark:text-yellow-400">{{ t('availability.autoMonitorOff') }}</span>
-    </div>
-
-    <!-- 检测间隔设置 -->
-    <div class="flex items-center gap-3 mb-4 p-3 rounded-xl border border-[var(--mac-border)] bg-[var(--mac-surface)]">
-      <label class="text-sm font-medium text-[var(--mac-text)] whitespace-nowrap">
-        {{ t('availability.settings.pollInterval') }}
-      </label>
-      <input
-        v-model.number="pollIntervalInput"
-        type="number"
-        :min="MIN_POLL_INTERVAL"
-        :max="MAX_POLL_INTERVAL"
-        class="w-28 rounded-lg border border-[var(--mac-border)] bg-[var(--mac-surface-strong)] px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--mac-accent)]"
-      />
-      <span class="text-sm text-[var(--mac-text-secondary)]">{{ t('availability.settings.seconds') }}</span>
-      <span class="text-xs text-[var(--mac-text-secondary)]">{{ t('availability.settings.pollIntervalHint') }}</span>
-      <button
-        @click="savePollInterval"
-        :disabled="savingInterval || pollIntervalInput < MIN_POLL_INTERVAL || pollIntervalInput > MAX_POLL_INTERVAL"
-        class="ml-auto px-4 py-1.5 text-sm font-medium bg-white dark:bg-gray-200 hover:bg-gray-100 dark:hover:bg-gray-300 border border-gray-300 dark:border-gray-400 text-black rounded-lg disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-      >
-        {{ savingInterval ? t('common.saving') : t('common.save') }}
-      </button>
-    </div>
-
-    <!-- 加载状态 -->
-    <div v-if="loading" class="flex items-center justify-center py-12">
-      <div class="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--mac-accent)]"></div>
-    </div>
-
-    <!-- Provider 列表 -->
-    <div v-else class="space-y-6">
-      <!-- 动态遍历所有平台 -->
-      <div v-for="platform in platforms" :key="platform">
-        <div v-if="timelines[platform]?.length">
-          <h2
-            class="flex items-center gap-2 text-lg font-semibold text-[var(--mac-text)] mb-3 capitalize cursor-pointer select-none hover:opacity-70 transition-opacity"
-            @click="togglePlatform(platform)"
-          >
-            <svg
-              class="w-4 h-4 transition-transform duration-200"
-              :class="{ 'rotate-90': !isPlatformCollapsed(platform) }"
-              viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
-            >
-              <polyline points="9 18 15 12 9 6"></polyline>
-            </svg>
-            {{ platform }} {{ t('availability.providers') }}
-          </h2>
-          <div v-show="!isPlatformCollapsed(platform)" class="space-y-3">
-            <div
-              v-for="timeline in timelines[platform]"
-              :key="timeline.providerId"
-              class="provider-card bg-[var(--mac-surface)] border border-[var(--mac-border)] rounded-xl p-4"
-            >
-              <div class="flex items-center justify-between">
-                <!-- 左侧：开关 + 名称 + 状态 -->
-                <div class="flex items-center gap-4">
-                  <!-- 开关 -->
-                  <label class="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      :checked="timeline.availabilityMonitorEnabled"
-                      @change="toggleMonitor(platform, timeline.providerId, !timeline.availabilityMonitorEnabled)"
-                      class="sr-only peer"
-                    />
-                    <div class="w-11 h-6 bg-gray-200 peer-focus:outline-none rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full rtl:peer-checked:after:-translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-[var(--mac-accent)]"></div>
-                  </label>
-
-                  <!-- 名称 -->
-                  <span class="font-medium text-[var(--mac-text)]">{{ timeline.providerName }}</span>
-
-                  <!-- 状态指示 -->
-                  <span v-if="timeline.availabilityMonitorEnabled && timeline.latest" :class="getStatusColor(timeline.latest.status)">
-                    {{ formatStatus(timeline.latest.status) }}
-                  </span>
-                  <span v-else class="text-gray-400">{{ t('availability.notMonitored') }}</span>
-
-                  <!-- 故障详情（具体错误信息） -->
-                  <span
-                    v-if="timeline.availabilityMonitorEnabled && timeline.latest && timeline.latest.errorMessage
-                      && (timeline.latest.status === HealthStatus.FAILED || timeline.latest.status === HealthStatus.DEGRADED || timeline.latest.status === HealthStatus.VALIDATION_ERROR)"
-                    class="text-xs text-red-500 dark:text-red-400 truncate max-w-[280px]"
-                    :title="timeline.latest.errorMessage"
-                  >
-                    {{ timeline.latest.errorMessage }}
-                  </span>
-                </div>
-
-                <!-- 右侧：延迟 + 可用率 + 按钮 -->
-                <div class="flex items-center gap-4">
-                  <!-- 延迟 -->
-                  <span v-if="timeline.latest?.latencyMs" class="text-sm text-[var(--mac-text-secondary)]">
-                    {{ timeline.latest.latencyMs }}ms
-                  </span>
-
-                  <!-- 可用率 -->
-                  <span v-if="timeline.uptime > 0" class="text-sm text-[var(--mac-text-secondary)]">
-                    {{ timeline.uptime.toFixed(1) }}%
-                  </span>
-
-                  <!-- 检测按钮 (Secondary - Gemini 设计方案 C) -->
-                  <button
-                    v-if="timeline.availabilityMonitorEnabled"
-                    @click="checkSingle(platform, timeline.providerId)"
-                    class="px-3 py-1.5 text-xs font-medium text-gray-700 dark:text-gray-200 hover:text-gray-900 dark:hover:text-white transition-colors flex items-center gap-1 hover:bg-gray-100 dark:hover:bg-white/5 rounded-md"
-                  >
-                    <svg class="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                    </svg>
-                    {{ t('availability.check') }}
-                  </button>
-
-                  <!-- 启用监控按钮 (监控关闭时显示 - 高对比度吸引注意力) -->
-                  <button
-                    v-if="!timeline.availabilityMonitorEnabled"
-                    @click="enableMonitoringAndEdit(platform, timeline)"
-                    class="bg-gradient-to-r from-blue-600 via-blue-500 to-cyan-400 hover:from-blue-700 hover:via-blue-600 hover:to-cyan-500 text-white font-bold py-1.5 px-4 rounded shadow-lg transform transition-all duration-200 hover:-translate-y-0.5 hover:shadow-blue-500/30 text-sm"
-                  >
-                    {{ t('availability.enableMonitoring') }}
-                  </button>
-
-                  <!-- 编辑配置按钮 (监控开启时显示 - 相对低调但清晰可见) -->
-                  <button
-                    v-else
-                    @click="editConfig(platform, timeline)"
-                    class="bg-white dark:bg-gray-200 hover:bg-gray-100 dark:hover:bg-gray-300 border border-gray-300 dark:border-gray-400 text-black font-medium py-1.5 px-4 rounded transition-colors duration-200 flex items-center gap-2 text-sm"
-                  >
-                    <svg xmlns="http://www.w3.org/2000/svg" class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                    </svg>
-                    {{ t('availability.editConfig') }}
-                  </button>
-                </div>
+    <p v-if="loading">{{ t('components.logs.loading') }}</p>
+    <p v-else-if="!platforms.length">{{ t('availability.noProviders') }}</p>
+    <div v-else class="mac-panel table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>{{ t('availability.providers') }}</th>
+            <th>{{ t('components.logs.filters.platform') }}</th>
+            <th>{{ zh ? '状态' : 'Status' }}</th>
+            <th>{{ zh ? '延迟' : 'Latency' }}</th>
+            <th>{{ zh ? '可用率' : 'Uptime' }}</th>
+            <th>{{ zh ? '最近 20 次' : 'Last 20 checks' }}</th>
+            <th>{{ zh ? '操作' : 'Actions' }}</th>
+          </tr>
+        </thead>
+        <tbody v-for="platform in platforms" :key="platform">
+          <tr class="group">
+            <th colspan="7">
+              <button :aria-expanded="!isPlatformCollapsed(platform)" @click="togglePlatform(platform)">
+                {{ isPlatformCollapsed(platform) ? '▸' : '▾' }} {{ platform }} · {{ timelines[platform].length }}
+              </button>
+            </th>
+          </tr>
+          <tr v-for="timeline in timelines[platform]" v-show="!isPlatformCollapsed(platform)" :key="timeline.providerId">
+            <td>
+              <div class="channel">
+                <label class="mac-switch sm">
+                  <input type="checkbox" :checked="timeline.availabilityMonitorEnabled"
+                    :aria-label="t('availability.enableMonitoring') + ' ' + timeline.providerName"
+                    @change="toggleMonitor(platform, timeline.providerId, !timeline.availabilityMonitorEnabled)" />
+                  <span></span>
+                </label>
+                <span class="name" :title="timeline.providerName">{{ timeline.providerName }}</span>
+                <InfoTip :text="configSummary(timeline)" />
               </div>
-
-              <!-- 当前生效配置 -->
-              <div v-if="timeline.availabilityMonitorEnabled" class="mt-3 text-sm text-[var(--mac-text-secondary)] space-y-1">
-                <div>{{ t('availability.currentModel') }}：{{ displayConfigValue(timeline.availabilityConfig?.testModel, t('availability.defaultModel')) }}</div>
-                <div>{{ t('availability.currentEndpoint') }}：{{ displayConfigValue(timeline.availabilityConfig?.testEndpoint, t('availability.defaultEndpoint')) }}</div>
-                <div>{{ t('availability.currentTimeout') }}：{{ displayConfigValue(timeline.availabilityConfig?.timeout, '15000ms') }}</div>
+            </td>
+            <td>{{ platform }}</td>
+            <td>
+              <div class="status" :class="monitorStatus(timeline)">
+                {{ statusLabels[monitorStatus(timeline)] }}
+                <InfoTip v-if="timeline.availabilityMonitorEnabled && timeline.latest?.errorMessage" :text="timeline.latest.errorMessage" />
               </div>
-
-              <!-- 时间线（如果有历史记录） -->
-              <div v-if="timeline.items?.length > 0" class="mt-3 flex gap-1">
-                <div
-                  v-for="(item, idx) in timeline.items.slice(0, 20)"
-                  :key="idx"
-                  :title="`${formatTime(item.checkedAt)} - ${formatStatus(item.status)} (${item.latencyMs}ms)`"
-                  class="w-3 h-3 rounded-sm"
-                  :class="{
-                    'bg-green-500': item.status === HealthStatus.OPERATIONAL,
-                    'bg-yellow-500': item.status === HealthStatus.DEGRADED,
-                    'bg-red-500': item.status === HealthStatus.FAILED || item.status === HealthStatus.VALIDATION_ERROR,
-                  }"
-                ></div>
+            </td>
+            <td>{{ timeline.latest?.latencyMs != null ? timeline.latest.latencyMs + ' ms' : '—' }}</td>
+            <td>
+              <strong v-if="timeline.latest || timeline.items?.length" :class="{ failed: timeline.uptime === 0 }">
+                {{ timeline.uptime.toFixed(1) }}%
+              </strong>
+              <span v-else>—</span>
+            </td>
+            <td>
+              <div v-if="timeline.items?.length" class="history">
+                <span v-for="item in timeline.items.slice(0, 20)" :key="item.id"
+                  :class="resultStatus(item.status)"
+                  :title="[formatTime(item.checkedAt), statusLabels[resultStatus(item.status)], item.latencyMs + ' ms', item.errorMessage].filter(Boolean).join(' · ')" />
               </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- 无数据提示 -->
-      <div v-if="platforms.length === 0" class="text-center py-12 text-[var(--mac-text-secondary)]">
-        {{ t('availability.noProviders') }}
-      </div>
+              <span v-else>—</span>
+            </td>
+            <td>
+              <template v-if="timeline.availabilityMonitorEnabled">
+                <button class="action" @click="checkSingle(platform, timeline.providerId)">{{ t('availability.check') }}</button>
+                <button class="action" @click="editConfig(platform, timeline)">{{ zh ? '配置' : 'Configure' }}</button>
+              </template>
+              <button v-else class="action" @click="enableMonitoringAndEdit(platform, timeline)">{{ t('availability.enableMonitoring') }}</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
     </div>
 
-    <!-- 配置编辑弹窗 -->
-    <div v-if="showConfigModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
-      <div class="bg-[var(--mac-surface)] border border-[var(--mac-border)] rounded-2xl shadow-xl w-full max-w-lg p-6">
-        <div class="flex items-center justify-between mb-4">
-          <div>
-            <h3 class="text-xl font-semibold text-[var(--mac-text)]">
-              {{ t('availability.configTitle') }}
-            </h3>
-            <p class="text-sm text-[var(--mac-text-secondary)]">
-              {{ activeProvider?.providerName }} ({{ activeProvider?.platform }})
-            </p>
-          </div>
-          <button class="text-[var(--mac-text-secondary)] hover:text-[var(--mac-text)]" @click="closeConfigModal">✕</button>
+    <BaseModal :open="showConfigModal" :title="t('availability.configTitle') + ' · ' + activeProvider?.providerName" @close="closeConfigModal">
+      <form id="availability-config" class="config" @submit.prevent="saveConfig">
+        <label v-for="field in (['testModel', 'testEndpoint'] as const)" :key="field" class="form-field">
+          <span>{{ t('availability.field.' + field) }}</span>
+          <input v-model="configForm[field]" :placeholder="t('availability.placeholder.' + field)" />
+        </label>
+        <div v-for="field in (['timeout', 'maxTokens'] as const)" :key="field" class="form-field">
+          <span><label :for="'availability-' + field">{{ t('availability.field.' + field) }}</label> <InfoTip :text="t('availability.hint.' + field)" /></span>
+          <input :id="'availability-' + field" v-model.number="configForm[field]" type="number" :min="field === 'timeout' ? 1000 : 0"
+            :placeholder="t('availability.placeholder.' + field)" />
         </div>
-
-        <div class="space-y-4">
-          <div>
-            <label class="block text-sm font-medium text-[var(--mac-text)] mb-1">{{ t('availability.field.testModel') }}</label>
-            <input
-              v-model="configForm.testModel"
-              type="text"
-              class="w-full rounded-lg border border-[var(--mac-border)] bg-[var(--mac-surface-strong)] px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--mac-accent)]"
-              :placeholder="t('availability.placeholder.testModel')"
-            />
-          </div>
-
-          <div>
-            <label class="block text-sm font-medium text-[var(--mac-text)] mb-1">{{ t('availability.field.testEndpoint') }}</label>
-            <input
-              v-model="configForm.testEndpoint"
-              type="text"
-              class="w-full rounded-lg border border-[var(--mac-border)] bg-[var(--mac-surface-strong)] px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--mac-accent)]"
-              :placeholder="t('availability.placeholder.testEndpoint')"
-            />
-          </div>
-
-          <div>
-            <label class="block text-sm font-medium text-[var(--mac-text)] mb-1">{{ t('availability.field.timeout') }}</label>
-            <input
-              v-model.number="configForm.timeout"
-              type="number"
-              min="1000"
-              class="w-full rounded-lg border border-[var(--mac-border)] bg-[var(--mac-surface-strong)] px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--mac-accent)]"
-              :placeholder="t('availability.placeholder.timeout')"
-            />
-            <p class="mt-1 text-xs text-[var(--mac-text-secondary)]">{{ t('availability.hint.timeout') }}</p>
-          </div>
-
-          <div>
-            <label class="block text-sm font-medium text-[var(--mac-text)] mb-1">{{ t('availability.field.maxTokens') }}</label>
-            <input
-              v-model.number="configForm.maxTokens"
-              type="number"
-              min="0"
-              class="w-full rounded-lg border border-[var(--mac-border)] bg-[var(--mac-surface-strong)] px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--mac-accent)]"
-              :placeholder="t('availability.placeholder.maxTokens')"
-            />
-            <p class="mt-1 text-xs text-[var(--mac-text-secondary)]">{{ t('availability.hint.maxTokens') }}</p>
-          </div>
-
-          <div class="flex items-center justify-between">
-            <div>
-              <label class="block text-sm font-medium text-[var(--mac-text)]">{{ t('availability.field.stream') }}</label>
-              <p class="mt-1 text-xs text-[var(--mac-text-secondary)]">{{ t('availability.hint.stream') }}</p>
-            </div>
-            <label class="relative inline-flex items-center cursor-pointer">
-              <input
-                type="checkbox"
-                v-model="configForm.stream"
-                class="sr-only peer"
-              />
-              <div class="w-11 h-6 bg-gray-200 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-[var(--mac-accent)]"></div>
-            </label>
-          </div>
+        <div class="channel">
+          {{ t('availability.field.stream') }} <InfoTip :text="t('availability.hint.stream')" />
+          <label class="mac-switch sm">
+            <input v-model="configForm.stream" type="checkbox" :aria-label="t('availability.field.stream')" />
+            <span></span>
+          </label>
         </div>
-
-        <div class="mt-6 flex justify-end gap-3">
-          <button
-            class="px-4 py-2 rounded-lg border border-[var(--mac-border)] text-[var(--mac-text)] hover:bg-[var(--mac-border)]"
-            @click="closeConfigModal"
-          >
-            {{ t('common.cancel') }}
-          </button>
-          <button
-            class="px-4 py-2 rounded-lg bg-white dark:bg-gray-200 hover:bg-gray-100 dark:hover:bg-gray-300 border border-gray-300 dark:border-gray-400 text-black disabled:opacity-50"
-            :disabled="savingConfig"
-            @click="saveConfig"
-          >
-            <span v-if="savingConfig">{{ t('common.saving') }}</span>
-            <span v-else>{{ t('common.save') }}</span>
-          </button>
-        </div>
-      </div>
-    </div>
+      </form>
+      <template #footer>
+        <BaseButton variant="outline" @click="closeConfigModal">{{ t('common.cancel') }}</BaseButton>
+        <BaseButton form="availability-config" type="submit" :disabled="savingConfig">
+          {{ t(savingConfig ? 'common.saving' : 'common.save') }}
+        </BaseButton>
+      </template>
+    </BaseModal>
   </div>
 </template>
 
 <style scoped>
 .availability-page {
-  min-height: 100vh;
-  background: var(--mac-surface);
+  width: 100%;
+  max-width: var(--page-max-width);
+  padding: var(--page-padding-y) var(--page-padding-x);
+  margin: auto;
+  box-sizing: border-box;
+  color: var(--mac-text);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
 }
-
-.provider-card {
-  transition: box-shadow 0.2s;
-}
-
-.provider-card:hover {
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-}
-
-/* 移动端适配 (≤768px) */
-@media (max-width: 768px) {
-  /* 卡片外层行允许换行（左侧内容与右侧按钮组之间） */
-  .provider-card :deep(.flex.items-center.justify-between) {
-    flex-wrap: wrap;
-    gap: 8px;
-    justify-content: flex-start;
-  }
-
-  /* 右侧按钮组单行紧凑排列，不换行 */
-  .provider-card :deep(.flex.items-center.gap-4) {
-    flex-wrap: nowrap;
-    gap: 8px;
-    justify-content: flex-start;
-  }
-
-  /* 按钮文字不再撑破：允许按钮内文字正常换行收窄 */
-  .provider-card :deep(button) {
-    white-space: nowrap;
-  }
+header, .stats, .poll-controls, .channel, .status, .history { display: flex; gap: 8px; align-items: center; }
+header, .stats, .poll-controls { flex-wrap: wrap; }
+header { justify-content: space-between; gap: 12px; }
+h1 { font-size: 18px; font-weight: 600; margin: 0; }
+.stats { flex: 1; gap: 6px 16px; }
+.stats span { white-space: nowrap; }
+.poll-controls { padding: 6px 12px; margin: 10px 0; color: var(--mac-text-secondary); font-size: 12px; }
+.poll-controls input { width: 80px; }
+.updated { margin-left: auto; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12.5px; white-space: nowrap; }
+th, td { padding: 4px 10px; text-align: left; border-bottom: 1px solid var(--mac-divider); }
+th { font-weight: 500; color: var(--mac-text-secondary); }
+thead th { height: 34px; }
+.group th { padding: 0; background: var(--mac-surface-strong); }
+button.action, .group button { padding: 5px 8px; background: none; color: var(--mac-accent); border: 0; cursor: pointer; font-size: 12px; }
+.group button { width: 100%; text-align: left; color: var(--mac-text); font-weight: 600; text-transform: capitalize; }
+.action:hover, tbody tr:hover { background: var(--mac-divider); }
+.name { max-width: 200px; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+.status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.history { gap: 2px; }
+.history span { width: 5px; height: 15px; border-radius: 2px; background: currentColor; }
+.operational { color: #078453; }
+.degraded { color: #a16207; }
+.failed { color: #dc2626; }
+.disabled { color: var(--mac-text-secondary); }
+.pending { color: var(--mac-accent); }
+html.dark .operational { color: #34d399; }
+html.dark .degraded { color: #fbbf24; }
+html.dark .failed { color: #f87171; }
+.config { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(245px, 100%), 1fr)); gap: 12px; font-size: 13px; }
+.config input { min-width: 0; }
+@media (max-width: 760px) {
+  .updated { margin-left: 0; }
+  .stats { order: 1; flex-basis: 100%; }
 }
 </style>

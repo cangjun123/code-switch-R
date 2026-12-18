@@ -1,9 +1,16 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import InfoTip from '../common/InfoTip.vue'
+import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { newAPIAccountReady, newAPIAccountAmount, newAPIStates, newAPIAmount, testProviderInfo, infoAmount, infoUnlimited, infoRemaining, type ProviderInfoDraft, type ProviderInfo } from '../../services/providerInfo'
 const props = defineProps<{ form: ProviderInfoDraft; open: boolean }>()
 const { t } = useI18n()
+const serviceHint = computed(() => {
+  const type = props.form.upstreamInfo?.type
+  const scope = type === 'cliproxyapi' ? t('upstreamInfo.cliproxyScope')
+    : type === 'deepseek' ? t('upstreamInfo.deepseekScope') : ''
+  return [t('upstreamInfo.settingsHint'), scope].filter(Boolean).join(' ')
+})
 const busy = ref(false)
 const result = ref<ProviderInfo | null>(null)
 const failed = ref(false)
@@ -28,34 +35,28 @@ async function test() {
 }
 </script>
 <template>
-  <fieldset class="info-settings">
-    <legend>{{ t('upstreamInfo.title') }}</legend>
-    <label class="form-field">
-      <span>{{ t('upstreamInfo.service') }}</span>
-      <select :value="form.upstreamInfo?.type || ''" @change="selectType">
+  <fieldset class="info-settings" :aria-label="t('upstreamInfo.title')">
+    <div class="form-field">
+      <span><label for="provider-type">{{ t('upstreamInfo.service') }}</label> <InfoTip :text="serviceHint" /></span>
+      <select id="provider-type" :value="form.upstreamInfo?.type || ''" @change="selectType">
         <option value="">{{ t('upstreamInfo.off') }}</option><option value="sub2api">sub2api</option><option value="newapi">New API</option><option value="cliproxyapi">CLIProxyAPI</option><option value="deepseek">DeepSeek</option>
       </select>
-    </label>
+    </div>
     <template v-if="form.upstreamInfo?.type">
-      <label class="form-field">
-        <span>{{ t('upstreamInfo.baseUrl') }}</span>
-        <input v-model="form.upstreamInfo.baseUrl" type="url" placeholder="https://example.com" />
-        <span class="field-hint">{{ t('upstreamInfo.baseHint') }}</span>
-      </label>
+      <div class="form-field">
+        <span><label for="provider-baseUrl">{{ t('upstreamInfo.baseUrl') }}</label> <InfoTip :text="t('upstreamInfo.baseHint')" /></span>
+        <input id="provider-baseUrl" v-model="form.upstreamInfo.baseUrl" type="url" placeholder="https://example.com" />
+      </div>
       <template v-if="form.upstreamInfo.type === 'newapi'">
-        <label class="form-field">
-          <span>{{ t('upstreamInfo.accountToken') }}</span>
-          <input v-model="form.upstreamInfo.accountToken" type="password" autocomplete="off" :spellcheck="false" :placeholder="t('upstreamInfo.accountTokenPlaceholder')" />
-          <span class="field-hint">{{ t('upstreamInfo.accountTokenHint') }}</span>
-        </label>
-        <label v-if="form.upstreamInfo.accountToken?.trim()" class="form-field">
-          <span>{{ t('upstreamInfo.accountUserId') }}</span>
-          <input v-model="form.upstreamInfo.accountUserId" type="text" inputmode="numeric" autocomplete="off" :placeholder="t('upstreamInfo.accountUserIdPlaceholder')" />
-          <span class="field-hint">{{ t('upstreamInfo.accountUserIdHint') }}</span>
-        </label>
+        <div class="form-field">
+          <span><label for="provider-accountToken">{{ t('upstreamInfo.accountToken') }}</label> <InfoTip :text="t('upstreamInfo.accountTokenHint')" /></span>
+          <input id="provider-accountToken" v-model="form.upstreamInfo.accountToken" type="password" autocomplete="off" :spellcheck="false" :placeholder="t('upstreamInfo.accountTokenPlaceholder')" />
+        </div>
+        <div v-if="form.upstreamInfo.accountToken?.trim()" class="form-field">
+          <span><label for="provider-accountUserId">{{ t('upstreamInfo.accountUserId') }}</label> <InfoTip :text="t('upstreamInfo.accountUserIdHint')" /></span>
+          <input id="provider-accountUserId" v-model="form.upstreamInfo.accountUserId" type="text" inputmode="numeric" autocomplete="off" :placeholder="t('upstreamInfo.accountUserIdPlaceholder')" />
+        </div>
       </template>
-      <p v-if="form.upstreamInfo.type === 'cliproxyapi'" class="field-hint">{{ t('upstreamInfo.cliproxyScope') }}</p>
-      <p v-if="form.upstreamInfo.type === 'deepseek'" class="field-hint">{{ t('upstreamInfo.deepseekScope') }}</p>
       <button type="button" class="info-button" :disabled="busy || (!form.apiKey.trim() && !(form.upstreamInfo.type === 'newapi' && form.upstreamInfo.accountToken?.trim())) || !form.apiUrl.trim()" @click="test">{{ t(busy ? 'upstreamInfo.loading' : 'upstreamInfo.test') }}</button>
       <div aria-live="polite" class="test-result">
         <p v-if="failed">{{ t('upstreamInfo.testFailed') }}</p>
@@ -81,15 +82,34 @@ async function test() {
           <p>{{ t('upstreamInfo.billing') }}: {{ t(`upstreamInfo.status.${result.billingState.status}`) }}</p>
         </template>
       </div>
-      <span class="field-hint">{{ t('upstreamInfo.settingsHint') }}</span>
     </template>
   </fieldset>
 </template>
 <style scoped>
-.info-settings { border: 1px solid var(--mac-border); border-radius: 12px; padding: 14px; display: grid; gap: 12px; min-width: 0; }
-legend { padding: 0 6px; font-weight: 600; }
-input, select { background: var(--mac-surface); color: var(--mac-text); border: 1px solid var(--mac-border); border-radius: 8px; padding: 9px; width: 100%; box-sizing: border-box; }
-.info-button { justify-self: start; background: var(--mac-surface-strong); color: var(--mac-text); border: 1px solid var(--mac-border); padding: 8px 12px; border-radius: 8px; cursor: pointer; }
-button:disabled { opacity: .5; cursor: wait; }
-.test-result { font-size: 12px; } .test-result p { margin: 4px 0; }
+.info-settings {
+  border: 0;
+  padding: 4px 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  gap: 8px 12px;
+  min-width: 0;
+}
+.form-field > span { display: flex; align-items: center; gap: 4px; }
+input, select { min-width: 0; width: 100%; }
+.info-button {
+  align-self: end;
+  justify-self: start;
+  background: var(--mac-surface-strong);
+  color: var(--mac-text);
+  border: 1px solid var(--mac-border);
+  padding: 0 10px;
+  height: var(--control-height);
+  border-radius: var(--control-radius);
+  cursor: pointer;
+}
+button:disabled { opacity: .5; cursor: not-allowed; }
+.test-result { font-size: 12px; grid-column: 1 / -1; }
+.test-result:empty { display: none; }
+.test-result p { margin: 4px 0; }
 </style>

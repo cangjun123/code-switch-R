@@ -1,24 +1,26 @@
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, watch, nextTick, onMounted, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useAdaptiveHeatmap } from '../../composables/useAdaptiveHeatmap'
 import type { UsageHeatmapDay } from '../../data/usageHeatmap'
 
-defineProps<{
+const props = defineProps<{
   visible: boolean
 }>()
 
 const { t, locale } = useI18n()
 
-const heatmapContainerRef = ref<HTMLElement | null>(null)
+const gridContainerRef = ref<HTMLElement | null>(null)
 const tooltipRef = ref<HTMLElement | null>(null)
 
 const {
   displayData: usageHeatmap,
+  visibleDays,
+  observeGrid,
   init: initHeatmap,
   cleanup: cleanupHeatmap,
   reload: reloadHeatmap,
-} = useAdaptiveHeatmap(heatmapContainerRef)
+} = useAdaptiveHeatmap(gridContainerRef)
 
 const intensityClass = (value: number) => `gh-level-${value}`
 
@@ -38,20 +40,30 @@ const usageTooltip = reactive({
   cost: 0,
 })
 
+const windowTotals = computed(() => {
+  let requests = 0
+  let tokens = 0
+  let cost = 0
+  for (const col of usageHeatmap.value) {
+    for (const cell of col) {
+      requests += cell.requests || 0
+      tokens += (cell.inputTokens || 0) + (cell.outputTokens || 0) + (cell.reasoningTokens || 0)
+      cost += cell.cost || 0
+    }
+  }
+  return { requests, tokens, cost }
+})
+
 const formatMetric = (value: number) => value.toLocaleString()
 
 const formatTokenNumber = (value: number) => {
-  if (value >= 1_000_000_000) {
-    return `${(value / 1_000_000_000).toFixed(2)}B`
-  }
-  if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(2)}M`
-  }
-  if (value >= 1_000) {
-    return `${(value / 1_000).toFixed(2)}k`
-  }
+  if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(2)}B`
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`
   return value.toLocaleString()
 }
+
+const isZh = computed(() => String(locale.value).toLowerCase().startsWith('zh'))
 
 const tooltipDateFormatter = computed(() =>
   new Intl.DateTimeFormat(locale.value || 'en', {
@@ -59,7 +71,7 @@ const tooltipDateFormatter = computed(() =>
     day: 'numeric',
     hour: '2-digit',
     minute: '2-digit',
-  })
+  }),
 )
 
 const currencyFormatter = computed(() =>
@@ -68,20 +80,18 @@ const currencyFormatter = computed(() =>
     currency: 'USD',
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
-  })
+  }),
 )
 
 const formattedTooltipLabel = computed(() => {
   if (!usageTooltip.dateKey) return usageTooltip.label
   const date = new Date(usageTooltip.dateKey)
-  if (Number.isNaN(date.getTime())) {
-    return usageTooltip.label
-  }
+  if (Number.isNaN(date.getTime())) return usageTooltip.label
   return tooltipDateFormatter.value.format(date)
 })
 
 const formattedTooltipAmount = computed(() =>
-  currencyFormatter.value.format(Math.max(usageTooltip.cost, 0))
+  currencyFormatter.value.format(Math.max(usageTooltip.cost, 0)),
 )
 
 const usageTooltipMetrics = computed(() => [
@@ -117,36 +127,6 @@ const clamp = (value: number, min: number, max: number) => {
   return Math.min(Math.max(value, min), max)
 }
 
-const TOOLTIP_DEFAULT_WIDTH = 220
-const TOOLTIP_DEFAULT_HEIGHT = 120
-const TOOLTIP_VERTICAL_OFFSET = 12
-const TOOLTIP_HORIZONTAL_MARGIN = 20
-const TOOLTIP_VERTICAL_MARGIN = 24
-
-const getTooltipSize = () => {
-  const rect = tooltipRef.value?.getBoundingClientRect()
-  return {
-    width: rect?.width ?? TOOLTIP_DEFAULT_WIDTH,
-    height: rect?.height ?? TOOLTIP_DEFAULT_HEIGHT,
-  }
-}
-
-const viewportSize = () => {
-  if (typeof window !== 'undefined') {
-    return { width: window.innerWidth, height: window.innerHeight }
-  }
-  if (typeof document !== 'undefined' && document.documentElement) {
-    return {
-      width: document.documentElement.clientWidth,
-      height: document.documentElement.clientHeight,
-    }
-  }
-  return {
-    width: heatmapContainerRef.value?.clientWidth ?? 0,
-    height: heatmapContainerRef.value?.clientHeight ?? 0,
-  }
-}
-
 const showUsageTooltip = (day: UsageHeatmapDay, event: MouseEvent) => {
   const target = event.currentTarget as HTMLElement | null
   const cellRect = target?.getBoundingClientRect()
@@ -158,24 +138,20 @@ const showUsageTooltip = (day: UsageHeatmapDay, event: MouseEvent) => {
   usageTooltip.outputTokens = day.outputTokens
   usageTooltip.reasoningTokens = day.reasoningTokens
   usageTooltip.cost = day.cost
-  const { width: tooltipWidth, height: tooltipHeight } = getTooltipSize()
-  const { width: viewportWidth, height: viewportHeight } = viewportSize()
+
+  const rect = tooltipRef.value?.getBoundingClientRect()
+  const tooltipWidth = rect?.width ?? 200
+  const tooltipHeight = rect?.height ?? 116
+  const viewportWidth = window.innerWidth
+  const viewportHeight = window.innerHeight
   const centerX = cellRect.left + cellRect.width / 2
   const halfWidth = tooltipWidth / 2
-  const minLeft = TOOLTIP_HORIZONTAL_MARGIN + halfWidth
-  const maxLeft = viewportWidth > 0 ? viewportWidth - halfWidth - TOOLTIP_HORIZONTAL_MARGIN : centerX
-  usageTooltip.left = clamp(centerX, minLeft, maxLeft)
+  usageTooltip.left = clamp(centerX, 16 + halfWidth, Math.max(16 + halfWidth, viewportWidth - halfWidth - 16))
 
-  const anchorTop = cellRect.top
-  const anchorBottom = cellRect.bottom
-  const canShowAbove = anchorTop - tooltipHeight - TOOLTIP_VERTICAL_OFFSET >= TOOLTIP_VERTICAL_MARGIN
-  const viewportBottomLimit = viewportHeight > 0 ? viewportHeight - tooltipHeight - TOOLTIP_VERTICAL_MARGIN : anchorBottom
-  const shouldPlaceBelow = !canShowAbove
-  usageTooltip.placement = shouldPlaceBelow ? 'below' : 'above'
-  const desiredTop = shouldPlaceBelow
-    ? anchorBottom + TOOLTIP_VERTICAL_OFFSET
-    : anchorTop - tooltipHeight - TOOLTIP_VERTICAL_OFFSET
-  usageTooltip.top = clamp(desiredTop, TOOLTIP_VERTICAL_MARGIN, viewportBottomLimit)
+  const canShowAbove = cellRect.top - tooltipHeight - 10 >= 16
+  usageTooltip.placement = canShowAbove ? 'above' : 'below'
+  const desiredTop = canShowAbove ? cellRect.top - tooltipHeight - 10 : cellRect.bottom + 10
+  usageTooltip.top = clamp(desiredTop, 16, Math.max(16, viewportHeight - tooltipHeight - 16))
   usageTooltip.visible = true
 }
 
@@ -183,8 +159,37 @@ const hideUsageTooltip = () => {
   usageTooltip.visible = false
 }
 
+watch(
+  () => props.visible,
+  async (vis) => {
+    if (vis) {
+      await nextTick()
+      void initHeatmap()
+    } else {
+      hideUsageTooltip()
+      cleanupHeatmap()
+    }
+  },
+)
+
+let mountedReady = false
 onMounted(() => {
-  initHeatmap()
+  mountedReady = true
+  if (props.visible) {
+    void initHeatmap()
+  }
+})
+
+onActivated(() => {
+  if (!mountedReady) return
+  if (props.visible) {
+    observeGrid()
+  }
+})
+
+onDeactivated(() => {
+  hideUsageTooltip()
+  cleanupHeatmap()
 })
 
 onUnmounted(() => {
@@ -199,17 +204,33 @@ defineExpose({
 <template>
   <section
     v-if="visible"
-    ref="heatmapContainerRef"
     class="contrib-wall"
     :aria-label="t('components.main.heatmap.ariaLabel')"
   >
     <div class="contrib-legend">
-      <span>{{ t('components.main.heatmap.legendLow') }}</span>
-      <span v-for="level in 5" :key="level" :class="['legend-box', intensityClass(level - 1)]" />
-      <span>{{ t('components.main.heatmap.legendHigh') }}</span>
+      <div class="heatmap-summary">
+        <span class="heatmap-title">{{ isZh ? `请求热力图 (${visibleDays}天)` : `Activity (${visibleDays}d)` }}</span>
+        <span class="summary-sep">·</span>
+        <span class="summary-item">
+          {{ isZh ? '请求' : 'Reqs' }} <strong>{{ formatMetric(windowTotals.requests) }}</strong>
+        </span>
+        <span class="summary-sep">·</span>
+        <span class="summary-item">
+          Tokens <strong>{{ formatTokenNumber(windowTotals.tokens) }}</strong>
+        </span>
+        <span class="summary-sep">·</span>
+        <span class="summary-item">
+          {{ isZh ? '消耗' : 'Cost' }} <strong>{{ currencyFormatter.format(windowTotals.cost) }}</strong>
+        </span>
+      </div>
+      <div class="legend-scale">
+        <span>{{ t('components.main.heatmap.legendLow') }}</span>
+        <span v-for="level in 5" :key="level" :class="['legend-box', intensityClass(level - 1)]" />
+        <span>{{ t('components.main.heatmap.legendHigh') }}</span>
+      </div>
     </div>
 
-    <div class="contrib-grid">
+    <div ref="gridContainerRef" class="contrib-grid">
       <div
         v-for="(week, weekIndex) in usageHeatmap"
         :key="weekIndex"
@@ -221,11 +242,12 @@ defineExpose({
           class="contrib-cell"
           :class="intensityClass(day.intensity)"
           @mouseenter="showUsageTooltip(day, $event)"
-          @mousemove="showUsageTooltip(day, $event)"
+          @click="showUsageTooltip(day, $event)"
           @mouseleave="hideUsageTooltip"
         />
       </div>
     </div>
+
     <div
       v-if="usageTooltip.visible"
       ref="tooltipRef"
@@ -243,3 +265,37 @@ defineExpose({
     </div>
   </section>
 </template>
+
+<style scoped>
+.heatmap-summary {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.heatmap-title {
+  font-weight: 600;
+  color: var(--mac-text);
+}
+
+.summary-sep {
+  opacity: 0.45;
+}
+
+.summary-item strong {
+  font-family: var(--font-mono);
+  font-weight: 600;
+  color: var(--mac-text);
+  margin-left: 2px;
+}
+
+.legend-scale {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+}
+</style>

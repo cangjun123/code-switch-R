@@ -1,53 +1,45 @@
 <template>
   <div class="logs-page">
     <div class="logs-header">
-      <BaseButton variant="outline" type="button" @click="backToHome">
-        {{ t('components.logs.back') }}
-      </BaseButton>
+      <h1>{{ t('components.logs.title') }}</h1>
       <div class="refresh-indicator">
-        <span>{{ t('components.logs.nextRefresh', { seconds: countdown }) }}</span>
-        <BaseButton size="sm" :disabled="loading" @click="manualRefresh">
-          {{ t('components.logs.refresh') }}
+        <BaseButton variant="outline" :aria-expanded="trendOpen" @click="trendOpen = !trendOpen">
+          {{ trendOpen ? '▾' : '▸' }} {{ zh ? '用量趋势' : 'Usage trend' }}
         </BaseButton>
+        <BaseButton variant="outline" @click="openMaintenance">{{ t('components.logs.maintenance.title') }}</BaseButton>
+        <span>{{ t('components.logs.nextRefresh', { seconds: countdown }) }}</span>
+        <BaseButton :disabled="loading" @click="manualRefresh">{{ t('components.logs.refresh') }}</BaseButton>
       </div>
     </div>
 
-    <section class="logs-summary" v-if="statsCards.length">
-      <article
-        v-for="card in statsCards"
-        :key="card.key"
-        :class="['summary-card', { 'summary-card--clickable': card.key === 'cost' || card.key === 'tokens' }]"
-        @click="handleCardClick(card.key)"
-      >
-        <div class="summary-card__label">{{ card.label }}</div>
-        <div class="summary-card__value">
-          {{ card.value }}
-          <span v-if="card.subValue" class="summary-card__sub-value">({{ card.subValue }})</span>
-        </div>
-        <div class="summary-card__hint">{{ card.hint }}</div>
-      </article>
+    <section class="metrics">
+      <span>{{ zh ? '今日请求' : 'Requests today' }} <strong>{{ stats ? formatNumber(stats.total_requests) : '—' }}</strong></span>
+      <span>{{ zh ? '成功率' : 'Success rate' }} <strong>{{ successRate }}</strong></span>
+      <button type="button" :title="t('components.logs.summary.tokenScope')" @click="openTokenDetailModal">
+        Tokens · {{ t('components.logs.tokenLabels.input') }} <strong>{{ stats ? formatTokenNumber(stats.input_tokens) : '—' }}</strong>
+        {{ t('components.logs.tokenLabels.output') }} <strong>{{ stats ? formatTokenNumber(stats.output_tokens) : '—' }}</strong>
+        {{ t('components.logs.summary.cache') }} <strong>{{ stats ? formatTokenNumber(stats.cache_read_tokens) : '—' }}</strong>
+        {{ stats ? formatCacheHitRate(stats.cache_read_tokens, stats.input_tokens) : '' }}
+      </button>
+      <button type="button" :title="t('components.logs.summary.costScope')" @click="openCostDetailModal">
+        {{ zh ? '今日预估费用' : 'Est. cost today' }}
+        <strong>{{ stats ? formatEstimatedCost(stats.cost_total, stats.total_requests, stats.unpriced_requests) : '—' }}</strong>
+        <small v-if="stats?.unpriced_requests">{{ t('components.logs.summary.unpriced', { count: stats.unpriced_requests }) }}</small>
+      </button>
+      <InfoTip :text="t('components.logs.summary.scope')" />
     </section>
-
-    <p class="metadata-secondary">{{ t('components.logs.summary.scope') }}</p>
-    <section class="logs-chart">
+    <section v-if="trendOpen" class="logs-chart">
       <Line :data="chartData" :options="chartOptions" />
     </section>
 
-    <section class="maintenance-panel" :class="{ collapsed: maintenanceCollapsed }">
+    <BaseModal :open="maintenanceOpen" :title="t('components.logs.maintenance.title')" @close="maintenanceOpen = false">
       <div class="maintenance-header">
-        <div>
-          <h2>{{ t('components.logs.maintenance.title') }}</h2>
-          <p>{{ t('components.logs.maintenance.subtitle') }}</p>
-        </div>
+        <p>{{ t('components.logs.maintenance.subtitle') }}</p>
         <div class="maintenance-actions">
-          <BaseButton variant="outline" size="sm" @click="maintenanceCollapsed = !maintenanceCollapsed">
-            {{ maintenanceCollapsed ? t('components.logs.maintenance.expand') : t('components.logs.maintenance.collapse') }}
-          </BaseButton>
-          <BaseButton v-if="!maintenanceCollapsed" variant="outline" size="sm" :disabled="maintenanceLoading" @click="loadMaintenanceInfo">
+          <BaseButton variant="outline" size="sm" :disabled="maintenanceLoading" @click="loadMaintenanceInfo">
             {{ t('components.logs.maintenance.refresh') }}
           </BaseButton>
           <BaseButton
-            v-if="!maintenanceCollapsed"
             variant="danger"
             size="sm"
             :disabled="maintenanceLoading || cleanupBusy || !maintenanceInfo || maintenanceInfo.expired_rows <= 0"
@@ -58,12 +50,12 @@
         </div>
       </div>
 
-      <div v-show="!maintenanceCollapsed" class="maintenance-body">
+      <div class="maintenance-body">
         <label class="retention-control">
           <span>{{ t('components.logs.maintenance.retentionDays') }}</span>
           <input
             v-model.number="retentionDaysInput"
-            class="mac-input retention-input"
+            class="base-input retention-input"
             min="0"
             max="3650"
             type="number"
@@ -85,24 +77,25 @@
         </p>
         <p v-if="maintenanceMessage" class="maintenance-message">{{ maintenanceMessage }}</p>
       </div>
-    </section>
+    </BaseModal>
 
     <form class="logs-filter-row" @submit.prevent="applyFilters">
       <div class="filter-fields">
         <label class="filter-field">
           <span>{{ t('components.logs.filters.platform') }}</span>
-          <select v-model="filters.platform" class="mac-select">
+          <select v-model="filters.platform" @change="changePlatform" class="mac-select">
             <option value="">{{ t('components.logs.filters.allPlatforms') }}</option>
             <option value="claude">Claude</option>
             <option value="codex">Codex</option>
             <option value="gemini">Gemini</option>
-            <option value="gpt-image">GPT生图</option>
+            <option value="gpt-image">{{ zh ? 'GPT 生图' : 'GPT Image' }}</option>
           </select>
         </label>
         <label class="filter-field">
           <span>{{ t('components.logs.filters.provider') }}</span>
           <select v-model="filters.provider" class="mac-select">
             <option value="">{{ t('components.logs.filters.allProviders') }}</option>
+            <option v-if="filters.provider && !providerOptions.includes(filters.provider)" :value="filters.provider">{{ filters.provider }}</option>
             <option v-for="provider in providerOptions" :key="provider" :value="provider">
               {{ provider }}
             </option>
@@ -142,10 +135,11 @@
               <small class="cell-secondary">{{ item.platform || '—' }}</small>
             </td>
             <td class="stacked-cell model-cell" :title="modelTooltip(item)">
-              <div class="cell-primary">{{ item.requested_model || item.model || '—' }}</div>
-              <small v-if="modelComparison(item) === 'different'" class="model-comparison different">→ {{ item.response_model }}</small>
-              <small v-else-if="modelComparison(item) === 'same'" class="model-comparison same">✓ {{ t('components.logs.modelComparison.same') }}</small>
-              <small v-else class="model-comparison unavailable">{{ t(`components.logs.modelComparison.${item.response_model ? 'unavailable' : 'unknown'}`) }}</small>
+              <span :class="{ mismatch: modelComparison(item) === 'different' }">
+                {{ item.requested_model || item.model || '—' }}
+                <template v-if="modelComparison(item) === 'different'"> → {{ item.response_model }}</template>
+              </span>
+              <strong v-if="item.is_degraded" class="degraded">{{ zh ? '降智' : 'Degraded' }}</strong>
             </td>
             <td :class="['code', 'stacked-cell', httpCodeClassForLog(item)]">
               <div class="cell-primary">
@@ -364,9 +358,10 @@
 <script setup lang="ts">
 import { computed, reactive, ref, onMounted, watch, onUnmounted, onActivated, onDeactivated } from 'vue'
 import { Events } from '@wailsio/runtime'
-import { useRouter } from 'vue-router'
+import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import BaseButton from '../common/BaseButton.vue'
+import InfoTip from '../common/InfoTip.vue'
 import BaseModal from '../common/BaseModal.vue'
 import {
   fetchRequestLogs,
@@ -400,13 +395,25 @@ import { Line } from 'vue-chartjs'
 
 Chart.register(CategoryScale, LinearScale, PointElement, LineElement, Tooltip, Legend)
 
-const { t } = useI18n()
-const router = useRouter()
+const { t, locale } = useI18n()
+const zh = computed(() => locale.value.startsWith('zh'))
+const route = useRoute()
+const trendKey = 'logs-usage-trend-open'
+const trendOpen = ref(localStorage.getItem(trendKey) === 'true')
+watch(trendOpen, value => localStorage.setItem(trendKey, String(value)))
+
+function routeFilters(): { platform: LogPlatform | ''; provider: string } {
+  const { platform, provider } = route.query
+  return {
+    platform: platform === 'claude' || platform === 'codex' || platform === 'gemini' || platform === 'gpt-image' ? platform : '',
+    provider: typeof provider === 'string' ? provider.trim() : '',
+  }
+}
 
 const logs = ref<RequestLog[]>([])
 const stats = ref<LogStats | null>(null)
 const loading = ref(false)
-const filters = reactive<{ platform: LogPlatform | ''; provider: string }>({ platform: '', provider: '' })
+const filters = reactive(routeFilters())
 const page = ref(1)
 const PAGE_SIZE = 15
 const providerOptions = ref<string[]>([])
@@ -417,7 +424,11 @@ const cleanupBusy = ref(false)
 const saveRetentionBusy = ref(false)
 const retentionDaysInput = ref(30)
 const maintenanceMessage = ref('')
-const maintenanceCollapsed = ref(true)
+const maintenanceOpen = ref(false)
+function openMaintenance() {
+  maintenanceOpen.value = true
+  void loadMaintenanceInfo()
+}
 
 // 金额明细弹窗状态
 const costDetailModal = reactive<{
@@ -488,10 +499,20 @@ const copyErrorToClipboard = async () => {
 }
 
 // 打开金额明细弹窗
-const openCostDetailModal = async () => {
-  costDetailModal.open = true
-  costDetailModal.loading = true
-  costDetailModal.data = []
+const successRate = computed(() => {
+  let total = 0
+  let successful = 0
+  for (const row of costDetailModal.data) {
+    total += row.total_requests
+    successful += row.successful_requests
+  }
+  return total ? (successful / total * 100).toFixed(1) + '%' : '—'
+})
+
+const openCostDetailModal = () => { costDetailModal.open = true }
+
+const loadDailyStats = async () => {
+  costDetailModal.loading = !costDetailModal.data.length
 
   try {
     const stats = await fetchProviderDailyStats(filters.platform)
@@ -500,6 +521,7 @@ const openCostDetailModal = async () => {
       .filter(item => item.total_requests > 0)
       .sort((a, b) => b.cost_total - a.cost_total)
   } catch (error) {
+    costDetailModal.data = []
     console.error('failed to load provider daily stats', error)
   } finally {
     costDetailModal.loading = false
@@ -509,15 +531,6 @@ const openCostDetailModal = async () => {
 // 关闭金额明细弹窗
 const closeCostDetailModal = () => {
   costDetailModal.open = false
-}
-
-// 处理卡片点击
-const handleCardClick = (key: string) => {
-  if (key === 'cost') {
-    openCostDetailModal()
-  } else if (key === 'tokens') {
-    openTokenDetailModal()
-  }
 }
 
 // 打开 Token 明细弹窗
@@ -724,7 +737,7 @@ const chartOptions: ChartOptions<'line'> = {
   plugins: {
     legend: {
       labels: {
-        color: '#0f172a',
+        color: '#78879b',
         font: {
           size: 12,
           weight: 500,
@@ -747,7 +760,7 @@ const chartOptions: ChartOptions<'line'> = {
       beginAtZero: true,
       grid: { drawOnChartArea: false },
       ticks: {
-        color: '#475569',
+        color: '#8492a6',
         callback: (value: string | number) => {
           const numeric = typeof value === 'number' ? value : Number(value)
           if (Number.isNaN(numeric)) return '$0'
@@ -850,7 +863,7 @@ const loadStats = async () => {
 }
 
 const loadDashboard = async () => {
-  await Promise.all([loadLogs(), loadStats(), loadProviderOptions()])
+  await Promise.all([loadLogs(), loadStats(), loadDailyStats(), loadProviderOptions()])
   syncProviderOptionsFromLogs(logs.value)
 }
 
@@ -922,9 +935,9 @@ const pagedLogs = computed(() => {
 
 const totalPages = computed(() => Math.max(1, Math.ceil(logs.value.length / PAGE_SIZE)))
 
-const applyFilters = async () => {
+const applyFilters = () => {
   page.value = 1
-  await loadDashboard()
+  requestDashboardRefresh()
   resetTimer()
 }
 
@@ -947,10 +960,6 @@ const prevPage = () => {
   if (page.value > 1) {
     page.value -= 1
   }
-}
-
-const backToHome = () => {
-  router.push('/')
 }
 
 const padHour = (num: number) => num.toString().padStart(2, '0')
@@ -1131,59 +1140,11 @@ const formatEstimatedCost = (value: number | undefined, requests: number, unpric
   return formatCurrency(value)
 }
 
-const startOfTodayLocal = () => {
-  const now = new Date()
-  now.setHours(0, 0, 0, 0)
-  return now
-}
-
-const statsCards = computed(() => {
-  const data = stats.value
-  const summaryDate = summaryDateLabel.value
-  const totalTokens =
-    (data?.input_tokens ?? 0) + (data?.output_tokens ?? 0)
-  return [
-    {
-      key: 'requests',
-      label: t('components.logs.summary.total'),
-      hint: `${t('components.logs.summary.todayScope', { date: summaryDate })} · ${t('components.logs.summary.requests')}`,
-      value: data ? formatNumber(data.total_requests) : '—',
-    },
-    {
-      key: 'tokens',
-      label: t('components.logs.summary.tokens'),
-      hint: `${t('components.logs.summary.todayScope', { date: summaryDate })} · ${t('components.logs.summary.tokenHint')}`,
-      value: data ? formatTokenNumber(totalTokens) : '—',
-    },
-    {
-      key: 'cacheReads',
-      label: t('components.logs.summary.cache'),
-      hint: `${t('components.logs.summary.todayScope', { date: summaryDate })} · ${t('components.logs.summary.cacheHint')}`,
-      value: data ? formatTokenNumber(data.cache_read_tokens) : '—',
-      subValue: data ? formatCacheHitRate(data.cache_read_tokens, data.input_tokens) : '',
-    },
-    {
-      key: 'cost',
-      label: t('components.logs.summary.estimatedCost'),
-      hint: [
-        summaryDate ? t('components.logs.summary.todayScope', { date: summaryDate }) : '',
-        data?.unpriced_requests ? t('components.logs.summary.unpriced', { count: data.unpriced_requests }) : '',
-      ].filter(Boolean).join(' · '),
-      value: data ? formatEstimatedCost(data.cost_total, data.total_requests, data.unpriced_requests) : '—',
-    },
-  ]
-})
-
-const summaryDateLabel = computed(() => {
-  const firstBucket = statsSeries.value.find((item) => item.day)
-  const parsed = parseLogDate(firstBucket?.day ?? '')
-  const date = parsed ?? startOfTodayLocal()
-  return `${date.getFullYear()}-${padHour(date.getMonth() + 1)}-${padHour(date.getDate())}`
-})
-
 const loadProviderOptions = async () => {
   try {
-    const list = await fetchLogProviders(filters.platform)
+    const platform = filters.platform
+    const list = await fetchLogProviders(platform)
+    if (platform !== filters.platform) return
     providerOptions.value = (list ?? []).map(normalizeProviderName).filter(Boolean)
     providerOptions.value.sort((a, b) => a.localeCompare(b))
   } catch (error) {
@@ -1191,22 +1152,25 @@ const loadProviderOptions = async () => {
   }
 }
 
-watch(
-  () => filters.platform,
-  async () => {
-    await loadProviderOptions()
-    if (filters.provider && !providerOptions.value.includes(filters.provider)) {
-      filters.provider = ''
-    }
-  },
-)
+const changePlatform = () => {
+  filters.provider = ''
+  void loadProviderOptions()
+}
+
+watch(() => [route.path, route.query.platform, route.query.provider], () => {
+  if (route.path !== '/logs') return
+  Object.assign(filters, routeFilters())
+  page.value = 1
+  requestDashboardRefresh()
+})
 
 let activatedOnce = false
 
-onMounted(async () => {
+onMounted(() => {
   subscribeRequestEvents()
-  await Promise.all([loadDashboard(), loadMaintenanceInfo(), loadPollIntervals()])
+  requestDashboardRefresh()
   startCountdown()
+  void loadPollIntervals()
   window.addEventListener('app-settings-updated', loadPollIntervals)
 })
 
@@ -1234,30 +1198,12 @@ onUnmounted(() => {
 </script>
 
 <style scoped>
-.maintenance-panel {
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  border-radius: 12px;
-  padding: 1rem;
-  margin-bottom: 0.75rem;
-  background: rgba(248, 250, 252, 0.78);
-}
-
 .maintenance-header {
   display: flex;
   justify-content: space-between;
   gap: 1rem;
   align-items: flex-start;
   margin-bottom: 0.85rem;
-}
-
-.maintenance-panel.collapsed .maintenance-header {
-  margin-bottom: 0;
-}
-
-.maintenance-header h2 {
-  margin: 0;
-  font-size: 1rem;
-  color: #0f172a;
 }
 
 .maintenance-header p {
@@ -1333,12 +1279,6 @@ onUnmounted(() => {
   color: #2563eb;
 }
 
-html.dark .maintenance-panel {
-  border-color: rgba(255, 255, 255, 0.12);
-  background: rgba(15, 23, 42, 0.55);
-}
-
-html.dark .maintenance-header h2,
 html.dark .maintenance-stat strong {
   color: rgba(248, 250, 252, 0.95);
 }
@@ -1366,100 +1306,6 @@ html.dark .maintenance-message {
   .maintenance-header {
     flex-direction: column;
   }
-}
-
-.logs-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 1rem;
-  margin-bottom: 0.75rem;
-}
-
-.summary-meta {
-  grid-column: 1 / -1;
-  font-size: 0.85rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #64748b;
-}
-
-.summary-card {
-  border: 1px solid rgba(15, 23, 42, 0.08);
-  border-radius: 16px;
-  padding: 1rem 1.25rem;
-  background: radial-gradient(circle at top, rgba(148, 163, 184, 0.1), rgba(15, 23, 42, 0));
-  backdrop-filter: blur(6px);
-  display: flex;
-  flex-direction: column;
-  gap: 0.35rem;
-}
-
-.summary-card__label {
-  font-size: 0.85rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: #475569;
-}
-
-.summary-card__value {
-  font-size: 1.85rem;
-  font-weight: 600;
-  color: #0f172a;
-}
-
-.summary-card__hint {
-  font-size: 0.85rem;
-  color: #94a3b8;
-}
-
-.summary-card__sub-value {
-  font-size: 0.65em;
-  font-weight: 400;
-  color: #64748b;
-  margin-left: 0.25rem;
-}
-
-html.dark .summary-card {
-  border-color: rgba(255, 255, 255, 0.12);
-  background: radial-gradient(circle at top, rgba(148, 163, 184, 0.2), rgba(15, 23, 42, 0.35));
-}
-
-html.dark .summary-card__label {
-  color: rgba(248, 250, 252, 0.75);
-}
-
-html.dark .summary-card__value {
-  color: rgba(248, 250, 252, 0.95);
-}
-
-html.dark .summary-card__hint {
-  color: rgba(186, 194, 210, 0.8);
-}
-
-html.dark .summary-card__sub-value {
-  color: #94a3b8;
-}
-
-@media (max-width: 768px) {
-  .logs-summary {
-    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  }
-}
-
-/* 可点击卡片 */
-.summary-card--clickable {
-  cursor: pointer;
-  transition: transform 0.15s ease, box-shadow 0.15s ease;
-}
-.summary-card--clickable:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 4px 12px rgba(249, 115, 22, 0.15);
-}
-.summary-card--clickable:active {
-  transform: translateY(0);
-}
-html.dark .summary-card--clickable:hover {
-  box-shadow: 0 4px 12px rgba(249, 115, 22, 0.25);
 }
 
 /* 弹窗内容 */
@@ -1529,8 +1375,10 @@ html.dark .cost-detail-item__name {
 }
 /* 详情弹窗内容允许选中复制（弹窗头部的关闭按钮等不受影响） */
 .log-detail-modal {
-  min-width: 420px;
+  min-width: 0;
+  width: 100%;
   max-width: 640px;
+  font-variant-numeric: tabular-nums;
   display: flex;
   flex-direction: column;
   gap: 1rem;
@@ -1581,7 +1429,7 @@ html.dark .cost-detail-item__name {
 }
 .log-detail-grid {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
   gap: 0.6rem 1rem;
   margin: 0;
 }
@@ -1614,7 +1462,7 @@ html.dark .cost-detail-item__name {
 }
 .log-detail-tokens {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(min(160px, 100%), 1fr));
   gap: 0.6rem 1rem;
 }
 .log-detail-error {
@@ -1673,58 +1521,42 @@ html.dark .token-detail-item__name {
   font-variant-numeric: tabular-nums;
 }
 
-/* 金额列 */
-.metadata-secondary, .model-comparison.unavailable {
-  color: var(--mac-text-secondary);
-  font-size: 0.78rem;
-}
-.model-comparison.same { color: #16a34a; }
-.model-comparison.different { color: #d97706; }
-.model-comparison { font-size: 0.78rem; }
-
-.stacked-cell {
-  line-height: 1.35;
-}
-.stacked-cell .cell-primary {
+.logs-page { gap: 10px; font-variant-numeric: tabular-nums; }
+.logs-header, .refresh-indicator { align-items: center; gap: 8px; flex-wrap: wrap; }
+.logs-header h1 { font-size: 18px; font-weight: 600; margin: 0; }
+.refresh-indicator, .metadata-secondary { font-size: 12px; color: var(--mac-text-secondary); }
+.metrics {
   display: flex;
   align-items: center;
-  gap: 4px;
-}
-.stacked-cell .cell-secondary {
-  display: block;
-  color: var(--mac-text-secondary);
-  font-size: 0.78rem;
-}
-.model-cell {
-  max-width: 280px;
-}
-.model-cell .cell-primary,
-.model-cell small {
-  display: block;
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.time-cell {
-  font-variant-numeric: tabular-nums;
-}
-.stream-tag.compact {
-  margin-top: 3px;
-  padding: 0 7px;
-  font-size: 0.66rem;
-  letter-spacing: 0.02em;
-}
-.timing-split {
-  margin: 0 4px;
+  justify-content: space-between;
+  gap: 16px;
+  border: 1px solid var(--mac-border);
+  border-radius: var(--card-radius);
+  background: var(--mac-surface);
+  padding: 8px 12px;
+  white-space: nowrap;
+  overflow-x: auto;
+  font-size: 12px;
   color: var(--mac-text-secondary);
 }
-.token-extras {
-  flex-wrap: wrap;
-  gap: 8px;
-  font-size: 0.76rem;
-}
-.token-extra {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
+.metrics strong { color: var(--mac-text); font-size: 14px; margin: 0 4px; }
+.metrics button { font: inherit; font-variant-numeric: inherit; color: inherit; border: none; background: none; cursor: pointer; padding: 0; }
+.metrics button:hover strong { color: var(--mac-accent); }
+.logs-chart { height: 150px; padding: 4px; box-sizing: border-box; position: relative; }
+.logs-filter-row, .logs-filter-row .filter-fields { gap: 8px; align-items: center; }
+.logs-filter-row .filter-fields { grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr)); min-width: min(200px, 100%); }
+.logs-filter-row .filter-field { flex-wrap: nowrap; font-size: 13px; }
+.logs-filter-row .filter-field select { width: 0; min-width: 0; }
+.logs-filter-row :is(select, input, button) { height: var(--control-height); min-height: var(--control-height); }
+.logs-table td, .logs-table th { height: 36px; padding: 3px 8px; box-sizing: border-box; }
+.logs-table .stacked-cell .cell-primary, .token-cell div { display: inline-flex; align-items: center; gap: 4px; }
+.cell-secondary, .timing-split, .token-extras { color: var(--mac-text-secondary); margin-left: 5px; font-size: 11px; }
+.stream-tag.compact { padding: 0 5px; margin-left: 4px; font-size: 10px; }
+.token-cell .token-extra { display: inline-flex; gap: 3px; }
+.token-cell .token-value { font-family: var(--font-mono); font-size: 12px; }
+.mismatch, .degraded { padding: 2px 5px; border-radius: 4px; font-weight: 600; }
+.model-comparison.different, .mismatch { color: #92400e; background: #f59e0b26; }
+.degraded { color: #b91c1c; background: #ef444422; margin-left: 4px; }
+html.dark .model-comparison.different, html.dark .mismatch { color: #fbbf24; }
+html.dark .degraded { color: #fca5a5; }
 </style>
