@@ -263,6 +263,19 @@ func (s *Service) CalculateCost(model string, usage UsageSnapshot) CostBreakdown
 	return breakdown
 }
 
+// ReasoningBaseModel removes one standard effort suffix. Callers must still
+// find an exact price for the resulting base name.
+func ReasoningBaseModel(model string) (string, bool) {
+	i := strings.LastIndexByte(model, '-')
+	if i > 0 {
+		switch strings.ToLower(model[i+1:]) {
+		case "minimal", "low", "medium", "high", "xhigh":
+			return model[:i], true
+		}
+	}
+	return model, false
+}
+
 func (s *Service) getPricing(model string) (*PricingEntry, bool) {
 	if model == "" {
 		return nil, false
@@ -287,7 +300,15 @@ func (s *Service) getPricing(model string) (*PricingEntry, bool) {
 	if key, ok := s.normalized[normalizedTarget]; ok {
 		return s.pricingMap[key], true
 	}
-	// Explicit namespaces and dated snapshots may alias a known model. Never
+	if base, ok := ReasoningBaseModel(withoutProvider); ok {
+		if entry, found := s.pricingMap[base]; found {
+			return entry, true
+		}
+		if key, found := s.normalized[normalizeName(base)]; found {
+			return s.pricingMap[key], true
+		}
+	}
+	// Explicit namespaces and context tags may alias a known model. Never
 	// choose an arbitrary substring match: that can price an unknown model as free.
 	if slash := strings.LastIndex(withoutProvider, "/"); slash >= 0 {
 		return s.getPricing(withoutProvider[slash+1:])

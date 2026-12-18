@@ -155,7 +155,13 @@ func lookupBuiltinRelayModelPrice(model string) (*relayModelPriceRecord, bool, e
 	if err != nil {
 		return nil, false, err
 	}
-	price, ok := prices[strings.TrimSpace(model)]
+	model = strings.TrimSpace(model)
+	price, ok := prices[model]
+	if !ok {
+		if base, hasSuffix := modelpricing.ReasoningBaseModel(model); hasSuffix {
+			price, ok = prices[base]
+		}
+	}
 	if !ok {
 		return nil, false, nil
 	}
@@ -911,9 +917,13 @@ func (s *RelayQuotaService) lookupModelPrice(model string) (*relayModelPriceReco
 	if err != nil {
 		return nil, false, err
 	}
+	return lookupRelayPrice(db, model, true)
+}
+
+func lookupRelayPrice(db *sql.DB, model string, allowSuffix bool) (*relayModelPriceRecord, bool, error) {
 	price := &relayModelPriceRecord{Model: model}
 	var updated int64
-	err = db.QueryRow(`
+	err := db.QueryRow(`
 		SELECT model, input_price_nano, cached_input_price_nano, output_price_nano,
 		       reasoning_output_price_nano, updated_at
 		FROM relay_model_price WHERE model = ?`, model).Scan(
@@ -925,7 +935,18 @@ func (s *RelayQuotaService) lookupModelPrice(model string) (*relayModelPriceReco
 		if deletedCount > 0 {
 			return nil, false, nil
 		}
-		return lookupBuiltinRelayModelPrice(model)
+		prices, err := builtinRelayModelPrices()
+		if err != nil {
+			return nil, false, err
+		}
+		if builtin, found := prices[model]; found {
+			return &builtin, true, nil
+		}
+		// Preserve explicit overrides and deletions for both the full name and the base.
+		if base, ok := modelpricing.ReasoningBaseModel(model); ok && allowSuffix {
+			return lookupRelayPrice(db, base, false)
+		}
+		return nil, false, nil
 	}
 	if err != nil {
 		return nil, false, err

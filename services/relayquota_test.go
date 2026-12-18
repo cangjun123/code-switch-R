@@ -217,8 +217,8 @@ func TestRelayQuotaBuiltinPricesCanBeOverriddenAndRestored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list built-in prices: %v", err)
 	}
-	if len(prices) != 5 {
-		t.Fatalf("expected exactly 5 curated OpenAI price list entries, got %d entries: %+v", len(prices), prices)
+	if len(prices) != 14 {
+		t.Fatalf("expected exactly 14 curated OpenAI price list entries, got %d entries: %+v", len(prices), prices)
 	}
 	builtin := relayQuotaTestFindPrice(prices, model)
 	if builtin == nil || builtin.Source != "builtin" || builtin.Input != "1" || builtin.CachedInput != "0.1" || builtin.Output != "6" || builtin.ReasoningOutput != "6" {
@@ -543,5 +543,35 @@ func TestClaudeUsageParserDoesNotDoubleCountCumulativeSSEUsage(t *testing.T) {
 		"data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":40}}\n", ClaudeCodeParseTokenUsageFromResponse, &usage)
 	if usage.InputTokens != 7 || usage.OutputTokens != 40 || usage.CacheReadTokens != 50 {
 		t.Fatalf("unexpected claude usage with output-only delta: %+v", usage)
+	}
+}
+
+func TestRelayQuotaGPT6ReasoningPrices(t *testing.T) {
+	setupRelayTestEnv(t)
+	if err := ensureRelayQuotaTables(); err != nil {
+		t.Fatal(err)
+	}
+	quota := NewRelayQuotaService()
+	usage := RelayQuotaUsage{InputTokens: 1_000_000, CachedInputTokens: 800_000, OutputTokens: 100_000, ReasoningOutputTokens: 40_000}
+	for _, tc := range []struct {
+		model string
+		want  int64
+	}{
+		{"gpt-6.3-astra", 7_800_000_000},
+		{"gpt-6.3-astra-high", 7_800_000_000},
+		{"gpt-6.1-sol", 4_400_000_000},
+		{"gpt-6.1-sol-XHIGH", 4_400_000_000},
+		{"accounting-unknown-model", 0},
+		{"gpt-6.1-sol-unknown-high", 0},
+		{"gpt-6.1-sol-high-low", 0},
+	} {
+		price, found, err := quota.lookupModelPrice(tc.model)
+		if err != nil || found != (tc.want > 0) {
+			t.Fatalf("%s lookup: price=%+v found=%t err=%v", tc.model, price, found, err)
+		}
+		got, priced, err := calculateRelayCostNanoUSD(usage, price)
+		if err != nil || priced != found || got != tc.want {
+			t.Errorf("%s: nano USD=%d want=%d priced=%t err=%v", tc.model, got, tc.want, priced, err)
+		}
 	}
 }

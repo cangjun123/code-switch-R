@@ -152,9 +152,6 @@ func (prs *ProviderRelayService) attachCodexSessionRequest(c *gin.Context, kind,
 	}
 	prs.codexSessionMu.Unlock()
 
-	if request.shouldContinueWithOwner() {
-		request.stickyProvider = request.ownerProvider
-	}
 	c.Set(codexSessionContextKey, request)
 	return request
 }
@@ -239,49 +236,41 @@ func (prs *ProviderRelayService) rememberCodexProviderRejectsInputNamespace(key 
 	prs.codexInputNamespace[key] = now
 }
 
-func (prs *ProviderRelayService) preferCodexStickyProvider(
-	request *codexSessionRequestContext,
-	active []Provider,
-	configured []Provider,
-	requestedModel string,
-	endpoint string,
-	requestHasNamespaceConflict bool,
-) []Provider {
-	if request == nil || request.stickyProvider == "" {
+// 仅从已经通过配置、模型、入口与黑名单筛选的 active 中选择，避免把失效属主加回候选列表。
+func (prs *ProviderRelayService) preferCodexStickyProvider(request *codexSessionRequestContext, active []Provider) []Provider {
+	if request == nil || request.ownerProvider == "" || len(active) == 0 {
+		return active
+	}
+	request.stickyProvider = ""
+	topLevel := max(1, active[0].Level)
+	ownerIndex := -1
+	for i, provider := range active {
+		topLevel = min(topLevel, max(1, provider.Level))
+		if provider.Name == request.ownerProvider {
+			ownerIndex = i
+		}
+	}
+	if ownerIndex < 0 {
+		return active
+	}
+	owner := active[ownerIndex]
+	if prs.blacklistService != nil {
+		if blacklisted, _ := prs.blacklistService.IsBlacklisted(ProviderKindCodex, owner.Name); blacklisted {
+			return append(active[:ownerIndex:ownerIndex], active[ownerIndex+1:]...)
+		}
+	}
+	// 只有挂起的工具调用可以跨级续传。普通轮次在主力恢复后自动回切。
+	if request.shouldContinueWithOwner() {
+		owner.Level = topLevel
+	} else if max(1, owner.Level) != topLevel {
 		return active
 	}
 
-	var sticky *Provider
-	for index := range configured {
-		provider := configured[index]
-		if provider.Name != request.stickyProvider || provider.APIURL == "" || provider.APIKey == "" {
-			continue
-		}
-		// 禁用即立即脱离粘性：切换由历史清洗兜底（剥离属主加密历史后发给新 provider）。
-		if !provider.Enabled ||
-			len(provider.ValidateConfiguration()) > 0 ||
-			(requestedModel != "" && !provider.IsModelSupported(requestedModel)) ||
-			!provider.SupportsOpenAIEndpoint(endpoint) ||
-			(requestHasNamespaceConflict && provider.CodexMultiAgentNamespaceRewrite) {
-			continue
-		}
-		provider.Level = 1
-		sticky = &provider
-		break
-	}
-	if sticky == nil {
-		return active
-	}
-
-	ordered := make([]Provider, 0, len(active)+1)
-	ordered = append(ordered, *sticky)
-	for _, provider := range active {
-		if provider.Name != sticky.Name {
-			ordered = append(ordered, provider)
-		}
-	}
-	fmt.Printf("[Codex Provider Session] Provider=%s action=continue_tool_call\n", sticky.Name)
-	return ordered
+	request.stickyProvider = owner.Name
+	ordered := make([]Provider, 0, len(active))
+	ordered = append(ordered, owner)
+	ordered = append(ordered, active[:ownerIndex]...)
+	return append(ordered, active[ownerIndex+1:]...)
 }
 
 func (prs *ProviderRelayService) prepareCodexHistoryAttempt(
