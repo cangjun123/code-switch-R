@@ -39,6 +39,7 @@ type ProviderRelayService struct {
 	providerService      *ProviderService
 	geminiService        *GeminiService
 	codexRelayKeys       *CodexRelayKeyService
+	codexSentinel        *CodexSentinel
 	relayQuota           *RelayQuotaService
 	blacklistService     *BlacklistService
 	notificationService  *NotificationService
@@ -61,9 +62,6 @@ type ProviderRelayService struct {
 
 // errClientAbort 表示客户端中断连接，不应计入 provider 失败次数
 var errClientAbort = errors.New("client aborted, skip failure count")
-
-// errResponseTooLargeToBuffer 表示 Codex 响应超过降智检测缓冲上限，跳过检测直接返回已缓冲内容
-var errResponseTooLargeToBuffer = errors.New("codex response too large to buffer for degradation check")
 
 // errStreamTruncated 表示上游 SSE 流在收到数据事件后未出现终止事件（response.completed 等）即结束。
 // 响应已透传给客户端、无法重发（ok=true 携带），但应记为 provider 失败，
@@ -217,13 +215,12 @@ func (err *codexProviderCapacityError) Error() string {
 }
 
 const (
-	codexDegradationMaxBufferBytes = 16 * 1024 * 1024
-	codexDegradationResendInterval = 300 * time.Millisecond
-	codexHistoryPreflightMaxBytes  = 1024 * 1024
-	codexErrorBodyMaxBytes         = 64 * 1024
-	codexPreflightReadChunkBytes   = 16 * 1024
-	codexHistorySanitizeCacheMax   = 4096
-	codexHistorySanitizeCacheTTL   = 24 * time.Hour
+	CodexCapacityPreflightDefaultWaitSec = 16
+	codexHistoryPreflightMaxBytes        = 1024 * 1024
+	codexErrorBodyMaxBytes               = 64 * 1024
+	codexPreflightReadChunkBytes         = 16 * 1024
+	codexHistorySanitizeCacheMax         = 4096
+	codexHistorySanitizeCacheTTL         = 24 * time.Hour
 )
 
 var codexResponsePreflightTimeout = 2 * time.Second
@@ -325,6 +322,7 @@ func NewProviderRelayService(providerService *ProviderService, geminiService *Ge
 		codexSessionRoutes:   make(map[codexSessionKey]codexSessionRouteState),
 		codexInputNamespace:  make(map[codexProviderCompatibilityKey]time.Time),
 	}
+	svc.codexSentinel = newCodexSentinel(svc)
 	svc.concurrencyLimiter.Store(NewProviderConcurrencyLimiter())
 	return svc
 }
@@ -1479,12 +1477,6 @@ func (prs *ProviderRelayService) forwardRequest(
 		headers["Accept"] = "application/json"
 	}
 
-	// Codex 降智检测：流式/非流式都先完整缓冲响应，判定 reasoning_tokens 命中阈值后同 provider 重发。
-	// 在建立顶层 requestLog 之前分流，避免与单次转发的日志/active-tracker 冲突。
-	if shouldDetectCodexDegradation(prs.appSettings, kind, endpoint) {
-		return prs.forwardCodexWithDegradationRetry(c, provider, endpoint, query, headers, bodyBytes, isStream, model, requestNamespaceRewritten)
-	}
-
 	var historyAttempt *codexHistoryAttempt
 	if kind == ProviderKindCodex && isResponsesEndpoint(endpoint) {
 		bodyBytes, headers, historyAttempt = prs.prepareCodexHistoryAttempt(c, provider.Name, headers, bodyBytes)
@@ -1530,7 +1522,16 @@ func (prs *ProviderRelayService) forwardRequest(
 			service: prs, keyID: relayKeyIDFromContext(c), provider: provider.Name, model: model,
 		})
 	}
+	var sentinelThreshold int
 	if kind == ProviderKindCodex {
+		settings := prs.appSettings.codexSettings()
+		guardModel := model
+		if !settings.CodexPreflightModelGuardEnabled {
+			guardModel = ""
+		}
+		if prs.codexSentinel != nil && settings.CodexSentinelEnabled && codexSentinelEligible(model) {
+			sentinelThreshold = settings.CodexSentinelTriggerCount
+		}
 		if isCLIProxyAPIProvider(provider, targetURL) {
 			requestCtx = withUpstreamRequestGzip(requestCtx)
 		}
@@ -1546,9 +1547,13 @@ func (prs *ProviderRelayService) forwardRequest(
 			bodyBytes,
 			isStream,
 			provider.Name,
-			model,
+			guardModel,
 			historyAttempt,
 		)
+		var capacityErr *codexProviderCapacityError
+		if sentinelThreshold > 0 && errors.As(err, &capacityErr) && strings.EqualFold(capacityErr.Code, "server_is_overloaded") {
+			prs.codexSentinel.report(provider, model, "fake_overload", sentinelThreshold)
+		}
 	} else {
 		req := xrequest.New().
 			SetHeaders(headers).
@@ -1573,7 +1578,7 @@ func (prs *ProviderRelayService) forwardRequest(
 	// the terminal error would be forwarded as a successful conversation.
 	if err == nil && resp != nil && kind != ProviderKindCodex && upstreamProtocol == UpstreamProtocolOpenAIChat &&
 		isOpenAICompatibleCapacityEndpoint(endpoint, targetURL) {
-		capacityErr, inspectErr := codexResponseCapacityFailure(requestCtx, resp, isStream, provider.Name, prs.appSettings.CodexCapacityPreflightMaxWait())
+		capacityErr, inspectErr := codexResponseCapacityFailure(requestCtx, resp, isStream, provider.Name)
 		if inspectErr != nil {
 			return false, inspectErr
 		}
@@ -1668,7 +1673,8 @@ func (prs *ProviderRelayService) forwardRequest(
 		return false, &upstreamHTTPStatusError{status: status}
 	}
 
-	responseObservation := codexResponseObservation{}
+	observeResponses := kind == ProviderKindCodex && isResponsesEndpoint(endpoint)
+	responseObservation := codexResponseObservation{skipClampedCheck: sentinelThreshold == 0, chat: !observeResponses}
 	responseObservation.onSuccess = func() {
 		prs.commitCodexSessionAttempt(historyAttempt, &responseObservation)
 	}
@@ -1689,7 +1695,7 @@ func (prs *ProviderRelayService) forwardRequest(
 		}
 		if isStreamResponse(resp, isStream) {
 			hooks := []xrequest.ResponseHook{ReqeustLogHook(c, kind, requestLog)}
-			if kind == ProviderKindCodex && isResponsesEndpoint(endpoint) {
+			if observeResponses || sentinelThreshold > 0 {
 				hooks = append(hooks, responseObservation.Hook())
 			}
 			responseModified := 0
@@ -1715,7 +1721,7 @@ func (prs *ProviderRelayService) forwardRequest(
 			return writeCodexNamespaceJSONResponse(c.Writer, resp, requestLog, provider.Name)
 		}
 		hooks := []xrequest.ResponseHook{ReqeustLogHook(c, kind, requestLog)}
-		if kind == ProviderKindCodex && isResponsesEndpoint(endpoint) {
+		if observeResponses || sentinelThreshold > 0 {
 			hooks = append(hooks, func(data []byte) (bool, []byte) {
 				responseObservation.observePayload(bytes.TrimSpace(data))
 				return true, data
@@ -1778,6 +1784,15 @@ func (prs *ProviderRelayService) forwardRequest(
 			fmt.Printf("[WARN] Provider %s 上游流中断（%v），部分响应已透传，记为失败\n", provider.Name, copyErr)
 			setRequestLogError(requestLog, "上游流中断: "+copyErr.Error())
 			return true, fmt.Errorf("%w: %v", errStreamTruncated, copyErr)
+		}
+		if sentinelThreshold > 0 && !responseObservation.failed {
+			tokens := requestLog.ReasoningTokens
+			if responseObservation.clampedReasoning {
+				tokens = responseObservation.clampedTokens
+			}
+			if responseObservation.clampedReasoning || isCodexClampedReasoningTokens(tokens) {
+				prs.codexSentinel.report(provider, model, fmt.Sprintf("reasoning_clamped(%d)", tokens), sentinelThreshold)
+			}
 		}
 		// 只要provider返回了2xx状态码，就算成功（复制失败是客户端问题，不是provider问题）
 		return true, nil
@@ -2113,7 +2128,7 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithCapacityPreflight(
 		if err != nil || resp == nil {
 			return resp, err
 		}
-		err = codexResponsePreflightFailure(ctx, resp, isStream, providerName, effectiveModel, prs.appSettings.CodexCapacityPreflightMaxWait())
+		err = codexResponsePreflightFailure(ctx, resp, isStream, providerName, effectiveModel)
 		if err == nil {
 			return resp, nil
 		}
@@ -2463,12 +2478,8 @@ func inspectCodexResponsePreflight(
 
 	preflightTimeout := codexResponsePreflightTimeout
 	if stage == "capacity" {
-		// Capacity failures often arrive after several metadata events. Allow
-		// repeated bounded waits (8x the normal preflight window) while no
-		// actual output has appeared, so a late response.failed event can still
-		// trigger provider retry without delaying ordinary streams past their
-		// first delta.
-		preflightTimeout *= 8
+		// 元数据可能先于容量错误到达，直到首个真实输出或明确错误才结束等待。
+		preflightTimeout = CodexCapacityPreflightDefaultWaitSec * time.Second
 		if len(capacityMaxWait) > 0 && capacityMaxWait[0] > 0 {
 			preflightTimeout = capacityMaxWait[0]
 		}
@@ -3556,21 +3567,6 @@ func boolToInt(b bool) int {
 	return 0
 }
 
-func ensureRequestLogColumn(db *sql.DB, column string, definition string) error {
-	query := fmt.Sprintf("SELECT COUNT(*) FROM pragma_table_info('request_log') WHERE name = '%s'", column)
-	var count int
-	if err := db.QueryRow(query).Scan(&count); err != nil {
-		return err
-	}
-	if count == 0 {
-		alter := fmt.Sprintf("ALTER TABLE request_log ADD COLUMN %s %s", column, definition)
-		if _, err := db.Exec(alter); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 func ensureRequestLogTable() error {
 	db, err := xdb.DB("default")
 	if err != nil {
@@ -3635,7 +3631,7 @@ func ensureRequestLogTableWithDB(db *sql.DB) error {
 		{name: "error_message", definition: "TEXT"},
 	}
 	for _, column := range requiredColumns {
-		if err := ensureRequestLogColumn(db, column.name, column.definition); err != nil {
+		if err := ensureTableColumn(db, "request_log", column.name, column.definition); err != nil {
 			return err
 		}
 	}
@@ -5909,446 +5905,7 @@ func extractTextGJSON(result gjson.Result) string {
 	}
 }
 
-// shouldDetectCodexDegradation 判断是否对当前 codex 请求启用降智检测重发。
-// 仅对 /responses 入口（排除 count_tokens）且设置开启、特征值集合/次数有效时启用。
-func shouldDetectCodexDegradation(as *AppSettingsService, kind, endpoint string) bool {
-	if as == nil || kind != ProviderKindCodex {
-		return false
-	}
-	if !isResponsesEndpoint(endpoint) || strings.HasSuffix(endpoint, "/count_tokens") {
-		return false
-	}
-	settings, err := as.GetAppSettings()
-	if err != nil {
-		return false
-	}
-	if !settings.CodexDegradationResendEnabled {
-		return false
-	}
-	if settings.CodexDegradationMaxResend <= 0 || len(settings.CodexDegradationReasoningTokens) == 0 {
-		return false
-	}
-	return true
-}
-
-// isCodexDegradedReasoning 判断 reasoning_tokens 是否命中降智特征值集合（精确等于其中任一值）。
-func isCodexDegradedReasoning(reasoning int, tokens []int) bool {
-	for _, t := range tokens {
-		if reasoning == t {
-			return true
-		}
-	}
-	return false
-}
-
-// forwardCodexWithDegradationRetry 对 codex 请求做降智检测：每次尝试都把上游响应完整缓冲到内存
-// （不边收边发），解析 reasoning_tokens；命中特征值集合中任一值则丢弃并同 provider 重发，最多 maxResend 次；
-// 非降智或最后一次（仍降智）把缓冲真实返回给客户端。每次尝试各写一条 request_log。
-// 降智视为模型行为，不触发 RecordFailure/拉黑；真实上游错误/客户端中断则 return false 交回外层调度。
-func (prs *ProviderRelayService) forwardCodexWithDegradationRetry(
-	c *gin.Context,
-	provider Provider,
-	endpoint string,
-	query map[string]string,
-	headers map[string]string,
-	bodyBytes []byte,
-	isStream bool,
-	model string,
-	rewriteNamespaceResponse ...bool,
-) (bool, error) {
-	settings, err := prs.appSettings.GetAppSettings()
-	if err != nil {
-		return false, err
-	}
-	maxResend := settings.CodexDegradationMaxResend
-	if maxResend < 0 {
-		maxResend = 0
-	}
-	tokens := settings.CodexDegradationReasoningTokens
-
-	targetURL := joinURL(provider.APIURL, endpoint)
-	clientCtx := c.Request.Context()
-	clientIP := clientIPFromRequest(c.Request)
-	shouldRewriteNamespaceResponse := len(rewriteNamespaceResponse) > 0 && rewriteNamespaceResponse[0]
-	bodyBytes, headers, historyAttempt := prs.prepareCodexHistoryAttempt(c, provider.Name, headers, bodyBytes)
-	if historyAttempt != nil {
-		historyAttempt.inspectEmpty = historyAttempt.unknownOwner ||
-			(historyAttempt.sessionRequest == nil && shouldRewriteNamespaceResponse)
-	}
-
-	var activeID int64
-	activeStarted := false
-	keyID := relayKeyIDFromContext(c)
-	requestCtx := clientCtx
-	if prs.relayQuota != nil && keyID != "" {
-		requestCtx = withCodexQuotaAttemptTracker(clientCtx, &codexQuotaAttemptTracker{
-			service: prs, keyID: keyID, provider: provider.Name, model: model,
-		})
-	}
-	defer func() {
-		if activeStarted {
-			defaultActiveRequestTracker.Finish(activeID)
-		}
-	}()
-	finalize := func(log *ReqeustLog, attemptStart time.Time) {
-		writeAttemptLog(log, attemptStart)
-		if activeStarted {
-			defaultActiveRequestTracker.Update(activeID, log)
-		}
-	}
-
-	for attempt := 0; attempt <= maxResend; attempt++ {
-		isLast := attempt == maxResend
-		attemptStart := time.Now()
-		attemptLog := &ReqeustLog{
-			Platform:    ProviderKindCodex,
-			Provider:    provider.Name,
-			Model:       model,
-			IsStream:    isStream,
-			RelayKeyID:  keyID,
-			ClientIP:    clientIP,
-			ResendCount: attempt,
-		}
-		populateRequestLogIdentity(c, attemptLog)
-		attemptLog.attachCodexTrace(codexTraceFromContext(clientCtx))
-		if attempt == 0 {
-			activeID = defaultActiveRequestTracker.Start(attemptLog, attemptStart)
-			attemptLog.ActiveRequestID = activeID
-			activeStarted = true
-		}
-
-		if isClientAbortError(clientCtx, clientCtx.Err()) {
-			attemptLog.SkipLog = true
-			finalize(attemptLog, attemptStart)
-			return false, errClientAbort
-		}
-
-		var resp *xrequest.Response
-		var postErr error
-		resp, postErr = prs.postCodexResponsesRequestWithCapacityPreflight(
-			requestCtx,
-			targetURL,
-			query,
-			headers,
-			bodyBytes,
-			isStream,
-			provider.Name,
-			model,
-			historyAttempt,
-		)
-		if resp != nil {
-			attemptLog.HttpCode = resp.StatusCode()
-		} else if recordCodexPreflightFailure(attemptLog, postErr) {
-			finalize(attemptLog, attemptStart)
-			return false, postErr
-		}
-
-		// 发送阶段错误
-		if postErr != nil {
-			if isClientAbortError(clientCtx, postErr) {
-				attemptLog.SkipLog = true
-				finalize(attemptLog, attemptStart)
-				return false, fmt.Errorf("%w: %v", errClientAbort, postErr)
-			}
-			if resp != nil {
-				if upstreamBody := extractUpstreamError(resp); upstreamBody != "" {
-					setRequestLogError(attemptLog, upstreamBody)
-					CodexParseTokenUsageFromResponse(resp.String(), attemptLog)
-					finalize(attemptLog, attemptStart)
-					return false, &upstreamHTTPStatusError{status: resp.StatusCode(), message: upstreamBody}
-				}
-			}
-			setRequestLogError(attemptLog, postErr.Error())
-			finalize(attemptLog, attemptStart)
-			if attemptLog.HttpCode == http.StatusTooManyRequests {
-				return false, &upstreamHTTPStatusError{status: attemptLog.HttpCode, message: postErr.Error()}
-			}
-			return false, postErr
-		}
-		if resp == nil {
-			setRequestLogError(attemptLog, "empty response")
-			finalize(attemptLog, attemptStart)
-			return false, fmt.Errorf("empty response")
-		}
-
-		status := attemptLog.HttpCode
-		if respErr := resp.Error(); respErr != nil {
-			if isClientAbortError(clientCtx, respErr) || status == 0 {
-				attemptLog.SkipLog = true
-				finalize(attemptLog, attemptStart)
-				return false, fmt.Errorf("%w: %v", errClientAbort, respErr)
-			}
-			errMsg := strings.TrimSpace(respErr.Error())
-			if errMsg == "" {
-				if upstreamBody := extractUpstreamError(resp); upstreamBody != "" {
-					errMsg = upstreamBody
-				}
-			}
-			setRequestLogError(attemptLog, errMsg)
-			CodexParseTokenUsageFromResponse(resp.String(), attemptLog)
-			finalize(attemptLog, attemptStart)
-			if errMsg != "" {
-				return false, &upstreamHTTPStatusError{status: status, message: errMsg}
-			}
-			return false, &upstreamHTTPStatusError{status: status}
-		}
-
-		// 非 2xx：上游失败，交回外层调度（不在此拉黑）
-		if status != 0 && (status < http.StatusOK || status >= http.StatusMultipleChoices) {
-			if upstreamBody := extractUpstreamError(resp); upstreamBody != "" {
-				setRequestLogError(attemptLog, upstreamBody)
-				CodexParseTokenUsageFromResponse(resp.String(), attemptLog)
-				finalize(attemptLog, attemptStart)
-				return false, &upstreamHTTPStatusError{status: status, message: upstreamBody}
-			}
-			setRequestLogError(attemptLog, fmt.Sprintf("upstream status %d", status))
-			finalize(attemptLog, attemptStart)
-			return false, &upstreamHTTPStatusError{status: status}
-		}
-
-		// 2xx / status==0：缓冲响应（不碰 c.Writer），解析 usage
-		var (
-			capturedStatus int
-			capturedHeader http.Header
-			capturedBody   []byte
-			captureErr     error
-		)
-		streamResponse := isStreamResponse(resp, isStream)
-		if shouldRewriteNamespaceResponse && !codexResponsePreflightFailedOpen(resp) && detectAndNormalizeJSONResponse(resp, isStream) {
-			streamResponse = false
-		}
-		responseModified := 0
-		responseObservation := codexResponseObservation{}
-		responseDiagnostics := codexStreamDiagnostics{}
-		if streamResponse {
-			captureHooks := []xrequest.ResponseHook{responseObservation.Hook()}
-			if shouldRewriteNamespaceResponse {
-				captureHooks = append(captureHooks, responseDiagnostics.Hook())
-				captureHooks = append(captureHooks, NewCodexMultiAgentNamespaceSSEHook(&responseModified))
-			}
-			capturedStatus, capturedHeader, capturedBody, captureErr = captureCodexStreamingResponse(resp, attemptLog, attemptStart, clientCtx, codexDegradationMaxBufferBytes, captureHooks...)
-		} else {
-			capturedStatus, capturedHeader, capturedBody, captureErr = captureCodexNonStreamingResponse(resp, attemptLog)
-			responseObservation.observePayload(capturedBody)
-			if shouldRewriteNamespaceResponse {
-				responseDiagnostics.observePayload(capturedBody)
-			}
-		}
-		if shouldRewriteNamespaceResponse {
-			responseDiagnostics.LogZeroUsage(provider.Name, attemptLog)
-		}
-
-		if captureErr != nil {
-			// 超限：已缓冲内容直接返回，不重发，视为成功
-			if errors.Is(captureErr, errResponseTooLargeToBuffer) && len(capturedBody) > 0 {
-				fmt.Printf("[Codex降智] Provider %s 响应超过缓冲上限 %d 字节，跳过检测直接返回已缓冲内容\n", provider.Name, codexDegradationMaxBufferBytes)
-				if responseModified > 0 {
-					fmt.Printf("[Codex Multi-Agent Namespace] Provider=%s direction=agents->collaboration modified=%d\n", provider.Name, responseModified)
-				}
-				if writeErr := writeCapturedResponse(c.Writer, capturedStatus, capturedHeader, capturedBody); writeErr != nil && isClientAbortError(clientCtx, writeErr) {
-					attemptLog.SkipLog = true
-				} else {
-					responseObservation.onSuccess = func() {
-						prs.commitCodexSessionAttempt(historyAttempt, &responseObservation)
-					}
-					responseObservation.commitIfSuccessful()
-				}
-				finalize(attemptLog, attemptStart)
-				return true, nil
-			}
-			if isClientAbortError(clientCtx, captureErr) || errors.Is(captureErr, errClientAbort) {
-				attemptLog.SkipLog = true
-			}
-			finalize(attemptLog, attemptStart)
-			if errors.Is(captureErr, errClientAbort) {
-				return false, captureErr
-			}
-			return false, fmt.Errorf("%w: %v", errClientAbort, captureErr)
-		}
-
-		if capacityErr := codexCapacityErrorFromResponseBody(capturedBody); capacityErr != nil {
-			capacityErr.StatusCode = capturedStatus
-			if capacityErr.StatusCode == 0 {
-				capacityErr.StatusCode = http.StatusOK
-			}
-			attemptLog.IsDegraded = false
-			logCodexCapacityFailure(provider.Name, capacityErr)
-			finalize(attemptLog, attemptStart)
-			return false, capacityErr
-		}
-
-		degraded := isCodexDegradedReasoning(attemptLog.ReasoningTokens, tokens)
-		attemptLog.IsDegraded = degraded
-
-		// 降智且还能重发：记日志后重发
-		if degraded && !isLast {
-			fmt.Printf("[Codex降智] Provider %s 第 %d/%d 次请求命中特征值 %v（reasoning=%d），同 provider 重发\n", provider.Name, attempt+1, maxResend+1, tokens, attemptLog.ReasoningTokens)
-			finalize(attemptLog, attemptStart)
-			time.Sleep(codexDegradationResendInterval)
-			continue
-		}
-
-		if degraded {
-			fmt.Printf("[Codex降智] Provider %s 达到最大重发次数 %d 仍降智，返回降智结果\n", provider.Name, maxResend)
-		} else {
-			fmt.Printf("[Codex降智] Provider %s 第 %d/%d 次请求未降智（reasoning=%d），返回结果\n", provider.Name, attempt+1, maxResend+1, attemptLog.ReasoningTokens)
-		}
-		if shouldRewriteNamespaceResponse && !streamResponse {
-			rewrittenBody, modified, rewriteErr := RewriteCodexMultiAgentResponse(capturedBody)
-			if rewriteErr != nil {
-				fmt.Printf("[WARN] Provider %s Codex 多代理 namespace 响应改写失败，继续返回原响应: %v\n", provider.Name, rewriteErr)
-			} else if modified > 0 {
-				capturedBody = rewrittenBody
-				responseModified += modified
-			}
-		}
-		if responseModified > 0 {
-			fmt.Printf("[Codex Multi-Agent Namespace] Provider=%s direction=agents->collaboration modified=%d\n", provider.Name, responseModified)
-		}
-		responseObservation.onSuccess = func() {
-			prs.commitCodexSessionAttempt(historyAttempt, &responseObservation)
-		}
-		if writeErr := writeCapturedResponse(c.Writer, capturedStatus, capturedHeader, capturedBody); writeErr != nil && isClientAbortError(clientCtx, writeErr) {
-			attemptLog.SkipLog = true
-		} else if codexStreamLacksTerminalEvent(&responseObservation, ProviderKindCodex, endpoint, streamResponse) {
-			// 截断：缓冲内容已写给客户端、无法重发；不 commit session，记 provider 失败
-			fmt.Printf("[WARN] Provider %s Codex SSE 流截断（json_payloads=%d 无终止事件），记为失败\n", provider.Name, responseObservation.jsonPayloads)
-			finalize(attemptLog, attemptStart)
-			return true, errStreamTruncated
-		} else {
-			responseObservation.commitIfSuccessful()
-		}
-		finalize(attemptLog, attemptStart)
-		return true, nil
-	}
-
-	return false, fmt.Errorf("codex degradation retry exhausted")
-}
-
-// captureCodexStreamingResponse 把 codex 流式响应完整缓冲到内存，逐行解析 usage。
-// 字节处理严格镜像 writeStreamingResponse/writeStreamingLine，保证 SSE 拓扑（event:/data:/空行）逐字节保真。
-// 不写任何 http.ResponseWriter。缓冲超过 maxBytes 返回 errResponseTooLargeToBuffer（已缓冲内容随返回）。
-func captureCodexStreamingResponse(
-	resp *xrequest.Response,
-	attemptLog *ReqeustLog,
-	start time.Time,
-	clientCtx context.Context,
-	maxBytes int,
-	hooks ...xrequest.ResponseHook,
-) (int, http.Header, []byte, error) {
-	if resp == nil || resp.RawResponse == nil {
-		return 0, nil, nil, fmt.Errorf("empty upstream response")
-	}
-	raw := resp.RawResponse
-	if raw.Body != nil {
-		defer raw.Body.Close()
-	}
-
-	capturedHeader := http.Header{}
-	copyStreamingResponseHeaders(capturedHeader, raw.Header)
-	status := resp.StatusCode()
-	if status == 0 {
-		status = http.StatusOK
-	}
-	if raw.Body == nil {
-		return status, capturedHeader, nil, nil
-	}
-
-	allHooks := make([]xrequest.ResponseHook, 0, len(hooks)+1)
-	allHooks = append(allHooks, ReqeustLogHook(nil, ProviderKindCodex, attemptLog))
-	allHooks = append(allHooks, hooks...)
-	reader := bufio.NewReader(raw.Body)
-	var buf bytes.Buffer
-	for {
-		if clientCtx != nil && clientCtx.Err() != nil {
-			return status, capturedHeader, buf.Bytes(), fmt.Errorf("%w: client disconnected while buffering", errClientAbort)
-		}
-		line, readErr := reader.ReadBytes('\n')
-		if len(line) > 0 {
-			// 镜像 writeStreamingLine：空白行原样保留；非空行经 hook（codex 原样不改字节）。
-			originalLine := line
-			outputLine := originalLine
-			trimmedLine := bytes.TrimRight(line, "\n")
-			if len(bytes.TrimSpace(trimmedLine)) > 0 {
-				flush := true
-				processedLine := trimmedLine
-				for _, hook := range allHooks {
-					flush, processedLine = hook(processedLine)
-					if !flush {
-						break
-					}
-				}
-				if flush {
-					if len(bytes.TrimSpace(processedLine)) > 0 {
-						markFirstTokenDuration(attemptLog, start)
-					}
-					if bytes.HasSuffix(originalLine, []byte("\n")) {
-						processedLine = append(processedLine, '\n')
-					}
-					outputLine = processedLine
-				} else {
-					outputLine = nil
-				}
-			}
-			if len(outputLine) > 0 {
-				buf.Write(outputLine)
-				if maxBytes > 0 && buf.Len() > maxBytes {
-					return status, capturedHeader, buf.Bytes(), errResponseTooLargeToBuffer
-				}
-			}
-		}
-		if readErr != nil {
-			if readErr == io.EOF {
-				return status, capturedHeader, buf.Bytes(), nil
-			}
-			return status, capturedHeader, buf.Bytes(), fmt.Errorf("error capturing streaming response: %w", readErr)
-		}
-	}
-}
-
-// captureCodexNonStreamingResponse 缓冲 codex 非流式 JSON 响应。
-// 非流式 Responses usage 可能位于顶层或 response.usage，统一使用 Codex 解析器。
-func captureCodexNonStreamingResponse(resp *xrequest.Response, attemptLog *ReqeustLog) (int, http.Header, []byte, error) {
-	if resp == nil || resp.RawResponse == nil {
-		return 0, nil, nil, fmt.Errorf("empty upstream response")
-	}
-	raw := resp.RawResponse
-	if raw.Body != nil {
-		defer raw.Body.Close()
-	}
-	body := resp.Bytes()
-	status := resp.StatusCode()
-	if status == 0 {
-		status = http.StatusOK
-	}
-	capturedHeader := http.Header{}
-	copyStreamingResponseHeaders(capturedHeader, raw.Header)
-	CodexParseTokenUsageFromResponse(string(body), attemptLog)
-	return status, capturedHeader, body, nil
-}
-
-// writeCapturedResponse 把缓冲的响应（header/status/body）一次性写给客户端。
-func writeCapturedResponse(w http.ResponseWriter, status int, header http.Header, body []byte) error {
-	if header != nil {
-		for key, values := range header {
-			for _, value := range values {
-				w.Header().Add(key, value)
-			}
-		}
-	}
-	w.WriteHeader(status)
-	if len(body) > 0 {
-		if _, err := w.Write(body); err != nil {
-			return fmt.Errorf("error writing captured response: %w", err)
-		}
-	}
-	if flusher, ok := w.(http.Flusher); ok {
-		flusher.Flush()
-	}
-	return nil
-}
-
-// writeAttemptLog 显式写一条 request_log（含降智/重发字段）。SkipLog=true 时跳过。
+// writeAttemptLog 写入一条转发或诊断日志。SkipLog=true 时跳过。
 func writeAttemptLog(log *ReqeustLog, start time.Time) {
 	if log == nil {
 		return

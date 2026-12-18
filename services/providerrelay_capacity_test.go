@@ -1,7 +1,6 @@
 package services
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -10,8 +9,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-
-	"github.com/gin-gonic/gin"
 )
 
 func codexCapacitySSE(code, message string) string {
@@ -38,14 +35,13 @@ func codexCapacityAfterOutputSSE(code string) string {
 	}, "\n")
 }
 
-func setCapacityTestDegradation(t *testing.T, relay *ProviderRelayService, enabled bool) {
+func disableCapacityTestRoundRobin(t *testing.T, relay *ProviderRelayService) {
 	t.Helper()
 	settings, err := relay.appSettings.GetAppSettings()
 	if err != nil {
 		t.Fatalf("GetAppSettings: %v", err)
 	}
 	previous := settings
-	settings.CodexDegradationResendEnabled = enabled
 	settings.EnableRoundRobin = false
 	if _, err := relay.appSettings.SaveAppSettings(settings); err != nil {
 		t.Fatalf("SaveAppSettings: %v", err)
@@ -287,7 +283,7 @@ func TestCodexCapacityResponseFallsBackToNextProvider(t *testing.T) {
 	providers, relay := newTestRelayService(t)
 	setNamespaceRoutingDBSetting(t, "enable_blacklist", "false")
 	setNamespaceRoutingDBSetting(t, "blacklist_level_enabled", "false")
-	setCapacityTestDegradation(t, relay, false)
+	disableCapacityTestRoundRobin(t, relay)
 	if err := providers.SaveProviders(ProviderKindCodex, []Provider{
 		{ID: 1, Name: "capacity-fallback-primary", APIURL: capacity.URL, APIKey: "key-1", Enabled: true, Level: 1},
 		{ID: 2, Name: "capacity-fallback-secondary", APIURL: success.URL, APIKey: "key-2", Enabled: true, Level: 2},
@@ -342,7 +338,7 @@ func TestCodexNativeCapacityResponseFallsBackToNextProvider(t *testing.T) {
 	providers, relay := newTestRelayService(t)
 	setNamespaceRoutingDBSetting(t, "enable_blacklist", "false")
 	setNamespaceRoutingDBSetting(t, "blacklist_level_enabled", "false")
-	setCapacityTestDegradation(t, relay, false)
+	disableCapacityTestRoundRobin(t, relay)
 	if err := providers.SaveProviders(ProviderKindCodex, []Provider{
 		{ID: 1, Name: "native-capacity-primary", APIURL: capacity.URL, APIKey: "key-1", Enabled: true, Level: 1},
 		{ID: 2, Name: "native-capacity-secondary", APIURL: success.URL, APIKey: "key-2", Enabled: true, Level: 2},
@@ -396,7 +392,7 @@ func TestCodexChatCompletionsCapacityResponseFallsBackToNextProvider(t *testing.
 	providers, relay := newTestRelayService(t)
 	setNamespaceRoutingDBSetting(t, "enable_blacklist", "false")
 	setNamespaceRoutingDBSetting(t, "blacklist_level_enabled", "false")
-	setCapacityTestDegradation(t, relay, false)
+	disableCapacityTestRoundRobin(t, relay)
 	if err := providers.SaveProviders(ProviderKindCodex, []Provider{
 		{ID: 1, Name: "chat-capacity-primary", APIURL: capacity.URL, APIKey: "key-1", Enabled: true, Level: 1},
 		{ID: 2, Name: "chat-capacity-secondary", APIURL: success.URL, APIKey: "key-2", Enabled: true, Level: 2},
@@ -450,7 +446,7 @@ func TestCodexCapacityResponseCountsTowardFixedBlacklist(t *testing.T) {
 	setNamespaceRoutingDBSetting(t, "blacklist_failure_threshold", "2")
 	setNamespaceRoutingRetryWait(t, relay.blacklistService.settingsService, 0)
 	clearNamespaceRoutingBlacklistRows(t, capacityProvider, "capacity-fixed-secondary")
-	setCapacityTestDegradation(t, relay, false)
+	disableCapacityTestRoundRobin(t, relay)
 	if err := providers.SaveProviders(ProviderKindCodex, []Provider{
 		{ID: 1, Name: capacityProvider, APIURL: capacity.URL, APIKey: "key-1", Enabled: true, Level: 1},
 		{ID: 2, Name: "capacity-fixed-secondary", APIURL: success.URL, APIKey: "key-2", Enabled: true, Level: 2},
@@ -469,48 +465,6 @@ func TestCodexCapacityResponseCountsTowardFixedBlacklist(t *testing.T) {
 		if blacklisted, _ := relay.blacklistService.IsBlacklisted(ProviderKindCodex, capacityProvider); blacklisted != (request == 2) {
 			t.Fatalf("request %d: blacklisted=%t, threshold=2", request, blacklisted)
 		}
-	}
-}
-
-func TestCodexDegradationBufferDetectsCapacityAfterOutput(t *testing.T) {
-	var calls atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		calls.Add(1)
-		body := codexCapacityAfterOutputSSE("server_is_overloaded")
-		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = w.Write([]byte(body))
-	}))
-	defer upstream.Close()
-
-	relay, _ := newDegradationTestRelay(t, 3, []int{516})
-	gin.SetMode(gin.TestMode)
-	recorder := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(recorder)
-	requestBody := []byte(`{"model":"gpt-5-codex","stream":true,"input":"hi"}`)
-	c.Request = httptest.NewRequest(http.MethodPost, "/responses", bytes.NewReader(requestBody))
-
-	ok, err := relay.forwardCodexWithDegradationRetry(
-		c,
-		Provider{Name: "capacity-after-output", APIURL: upstream.URL, APIKey: "key"},
-		"/responses",
-		nil,
-		map[string]string{"Content-Type": "application/json"},
-		requestBody,
-		true,
-		"gpt-5-codex",
-	)
-	if ok {
-		t.Fatal("capacity response was treated as success")
-	}
-	var capacityErr *codexProviderCapacityError
-	if !errors.As(err, &capacityErr) || capacityErr.Code != "server_is_overloaded" {
-		t.Fatalf("error=%v capacity=%#v", err, capacityErr)
-	}
-	if calls.Load() != 1 {
-		t.Fatalf("upstream calls=%d, capacity must not consume degradation resend attempts", calls.Load())
-	}
-	if recorder.Body.Len() != 0 {
-		t.Fatalf("capacity response leaked to client: %q", recorder.Body.String())
 	}
 }
 

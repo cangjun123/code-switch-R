@@ -314,7 +314,7 @@
           </div>
           <div class="log-detail-field" v-if="logDetailModal.item.is_degraded">
             <dt>{{ t('components.logs.detail.degraded') }}</dt>
-            <dd>{{ t('components.logs.detail.degradedYes') }} (resend: {{ logDetailModal.item.resend_count }})</dd>
+            <dd>{{ t('components.logs.detail.degradedYes') }}</dd>
           </div>
         </dl>
         <p class="metadata-secondary">{{ t('components.logs.modelComparison.hint') }}</p>

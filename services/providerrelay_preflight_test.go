@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -224,7 +225,7 @@ func TestCodexCapacityPreflightTimeoutDetectsTruncatedFailure(t *testing.T) {
 	resp := newCodexPreflightTestResponse(http.StatusOK, "text/event-stream", reader)
 	resultCh := make(chan *codexProviderCapacityError, 1)
 	go func() {
-		capacityErr, _ := codexResponseCapacityFailure(context.Background(), resp, true, "truncated-capacity-provider")
+		capacityErr, _ := codexResponseCapacityFailure(context.Background(), resp, true, "truncated-capacity-provider", 80*time.Millisecond)
 		resultCh <- capacityErr
 	}()
 	// Deliberately omit the closing JSON braces/newline. The bounded
@@ -566,5 +567,94 @@ func TestAsyncImagePollingDoesNotBlockCodexHeaders(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("image request did not finish after task release")
+	}
+}
+
+// codexSSE 构造一段最简的 codex /responses 流式响应，reasoning_tokens 可控。
+func codexSSE(reasoningTokens int) []byte {
+	return []byte(fmt.Sprintf(
+		"event: response.created\ndata: {\"type\":\"response.created\"}\n\n"+
+			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"hi\"}\n\n"+
+			"event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"output_tokens_details\":{\"reasoning_tokens\":%d}}}}\n\n",
+		reasoningTokens))
+}
+
+func newCodexStreamResponse(body []byte) *xrequest.Response {
+	return xrequest.NewResponse(&http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
+		Body:       io.NopCloser(bytes.NewReader(body)),
+	})
+}
+
+type closeTrackingResponseBody struct {
+	io.Reader
+	closed bool
+}
+
+func (body *closeTrackingResponseBody) Close() error {
+	body.closed = true
+	return nil
+}
+
+func TestDetectAndNormalizeJSONResponsePreservesBodyAndClose(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		contentType     string
+		body            []byte
+		wantJSON        bool
+		wantContentType string
+	}{
+		{
+			name:            "JSON mislabeled as SSE",
+			contentType:     "text/event-stream",
+			body:            []byte(" \r\n{\"output\":[]}"),
+			wantJSON:        true,
+			wantContentType: "application/json",
+		},
+		{
+			name:            "SSE with correct content type",
+			contentType:     "text/event-stream; charset=utf-8",
+			body:            []byte("event: response.created\n\ndata: {}\n\n"),
+			wantContentType: "text/event-stream",
+		},
+		{
+			name:            "SSE mislabeled as JSON",
+			contentType:     "application/json",
+			body:            []byte("data: {\"type\":\"response.created\"}\n\n"),
+			wantContentType: "text/event-stream",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			original := &closeTrackingResponseBody{Reader: bytes.NewReader(test.body)}
+			resp := xrequest.NewResponse(&http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{test.contentType}},
+				Body:       original,
+			})
+
+			if got := detectAndNormalizeJSONResponse(resp, true); got != test.wantJSON {
+				t.Fatalf("detectAndNormalizeJSONResponse() = %v, want %v", got, test.wantJSON)
+			}
+			gotBody, err := io.ReadAll(resp.RawResponse.Body)
+			if err != nil {
+				t.Fatalf("read wrapped response body: %v", err)
+			}
+			if !bytes.Equal(gotBody, test.body) {
+				t.Fatalf("wrapped response body changed: got %q, want %q", gotBody, test.body)
+			}
+			if original.closed {
+				t.Fatal("response body closed before wrapper Close")
+			}
+			if err := resp.RawResponse.Body.Close(); err != nil {
+				t.Fatalf("close wrapped response body: %v", err)
+			}
+			if !original.closed {
+				t.Fatal("wrapper Close did not close original response body")
+			}
+			if got := resp.RawResponse.Header.Get("Content-Type"); got != test.wantContentType {
+				t.Fatalf("normalized content type = %q, want %q", got, test.wantContentType)
+			}
+		})
 	}
 }

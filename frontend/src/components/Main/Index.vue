@@ -1637,6 +1637,7 @@ const scrollToCard = (el: HTMLElement | null) => {
 // 事件取消订阅函数
 let unsubscribeSwitched: (() => void) | undefined
 let unsubscribeBlacklisted: (() => void) | undefined
+let unsubscribeSentinel: (() => void) | undefined
 
 const startBlacklistTimers = () => {
   stopBlacklistTimers()
@@ -1715,6 +1716,9 @@ onMounted(async () => {
   // 监听供应商切换和拉黑事件
   unsubscribeSwitched = Events.On('provider:switched', handleProviderSwitched as Events.Callback)
   unsubscribeBlacklisted = Events.On('provider:blacklisted', handleProviderBlacklisted as Events.Callback)
+  unsubscribeSentinel = Events.On('codex:sentinel_degraded', () => {
+    void loadBlacklistStatus('codex')
+  })
 })
 
 onActivated(() => {
@@ -1752,6 +1756,7 @@ onUnmounted(() => {
   if (unsubscribeSwitched) {
     unsubscribeSwitched()
   }
+  unsubscribeSentinel?.()
   if (unsubscribeBlacklisted) {
     unsubscribeBlacklisted()
   }

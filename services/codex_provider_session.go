@@ -329,21 +329,27 @@ func (prs *ProviderRelayService) applyCachedCodexHistoryPlan(
 }
 
 type codexResponseObservation struct {
-	jsonPayloads int
-	outputEvents int
-	terminal     bool
-	failed       bool
-	toolCallSeen bool
-	toolCallIDs  map[string]struct{}
-	committed    bool
-	onSuccess    func()
+	chat             bool
+	skipClampedCheck bool
+	clampedReasoning bool
+	clampedTokens    int
+	jsonPayloads     int
+	outputEvents     int
+	terminal         bool
+	failed           bool
+	toolCallSeen     bool
+	toolCallIDs      map[string]struct{}
+	committed        bool
+	onSuccess        func()
 }
 
 func (observation *codexResponseObservation) Hook() xrequest.ResponseHook {
 	return func(data []byte) (bool, []byte) {
-		line := bytes.TrimSpace(data)
-		if bytes.HasPrefix(line, []byte("data:")) {
-			observation.observePayload(bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:"))))
+		if payload, ok := codexSSEDataPayload(data); ok {
+			// Chat 的普通增量帧不参与 Responses 会话分析，只检查用量和错误。
+			if !observation.chat || bytes.Contains(payload, []byte(`"usage"`)) || bytes.Contains(payload, []byte(`"error"`)) {
+				observation.observePayload(payload)
+			}
 		}
 		return true, data
 	}
@@ -354,6 +360,16 @@ func (observation *codexResponseObservation) observePayload(payload []byte) {
 		return
 	}
 	observation.jsonPayloads++
+	if !observation.skipClampedCheck && !observation.clampedReasoning && bytes.Contains(payload, []byte(`"attribution"`)) {
+		observation.clampedTokens = codexClampedAttributionTokens(payload)
+		observation.clampedReasoning = observation.clampedTokens > 0
+	}
+	if observation.chat {
+		if gjson.GetBytes(payload, "error").Type != gjson.Null {
+			observation.failed = true
+		}
+		return
+	}
 	eventType := gjson.GetBytes(payload, "type").String()
 	status := gjson.GetBytes(payload, "response.status").String()
 	if status == "" {

@@ -1,6 +1,7 @@
 package services
 
 import (
+	"database/sql"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -128,6 +129,10 @@ func ensureBlacklistTables() error {
 		return fmt.Errorf("创建 provider_blacklist 表失败: %w", err)
 	}
 
+	if err := ensureTableColumn(db, "provider_blacklist", "quarantined", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("初始化隔离标记失败: %w", err)
+	}
+
 	// 3. 确保 app_settings 中有默认的黑名单配置
 	defaultSettings := []struct {
 		key   string
@@ -148,5 +153,20 @@ func ensureBlacklistTables() error {
 		}
 	}
 
+	return nil
+}
+
+func ensureTableColumn(db *sql.DB, table, column, definition string) error {
+	const query = "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?"
+	var count int
+	if err := db.QueryRow(query, table, column).Scan(&count); err != nil {
+		return err
+	}
+	if count == 0 {
+		alter := fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, definition)
+		if _, err := db.Exec(alter); err != nil {
+			return err
+		}
+	}
 	return nil
 }

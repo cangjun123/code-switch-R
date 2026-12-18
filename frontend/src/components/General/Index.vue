@@ -43,11 +43,19 @@ const autoConnectivityTestEnabled = ref(getCachedValue('autoConnectivityTest', f
 const switchNotifyEnabled = ref(getCachedValue('switchNotify', true)) // 切换通知开关
 const roundRobinEnabled = ref(getCachedValue('roundRobin', false))    // 同 Level 轮询开关
 const autoUpdateEnabled = ref(getCachedValue('autoUpdate', true))     // 自动更新开关
-const codexDegradationEnabled = ref(getCachedValue('codexDegradation', false))           // Codex 降智检测开关
-const codexDegradationMaxResend = ref(getCachedNumber('codexDegradationMaxResend', 3))   // 最多重发次数
-const codexDegradationTokensInput = ref(getCachedString('codexDegradationTokens', '516')) // 降智特征值（逗号分隔）
+const codexPreflightModelGuardEnabled = ref(getCachedValue('codexPreflightModelGuardEnabled', true))
+const codexSentinelEnabled = ref(getCachedValue('codexSentinelEnabled', true))
+const codexSentinelTriggerCount = ref(getCachedNumber('codexSentinelTriggerCount', 2))
+const codexSentinelAutoQuarantine = ref(getCachedValue('codexSentinelAutoQuarantine', true))
+const codexSentinelQuarantineMinutes = ref(getCachedNumber('codexSentinelQuarantineMinutes', 60))
+const cacheCodexGuardSettings = () => {
+  localStorage.setItem('app-settings-codexPreflightModelGuardEnabled', String(codexPreflightModelGuardEnabled.value))
+  localStorage.setItem('app-settings-codexSentinelEnabled', String(codexSentinelEnabled.value))
+  localStorage.setItem('app-settings-codexSentinelTriggerCount', String(codexSentinelTriggerCount.value))
+  localStorage.setItem('app-settings-codexSentinelAutoQuarantine', String(codexSentinelAutoQuarantine.value))
+  localStorage.setItem('app-settings-codexSentinelQuarantineMinutes', String(codexSentinelQuarantineMinutes.value))
+}
 const codexTraceEnabled = ref(getCachedValue('codexTrace', false))                        // Codex 请求链路追踪开关
-const codexCapacityPreflightMaxWaitSec = ref(getCachedNumber('codexCapacityPreflightMaxWaitSec', 16))
 const logRefreshIntervalSec = ref(getCachedNumber('logRefreshIntervalSec', 30)) // 日志页默认轮询间隔（秒）
 const logFastRefreshIntervalSec = ref(getCachedNumber('logFastRefreshIntervalSec', 3)) // 日志页有活动请求时的快轮询间隔（秒）
 const notificationWebhookUrl = ref(getCachedString('notificationWebhookUrl', ''))
@@ -135,11 +143,12 @@ const loadAppSettings = async () => {
     autoConnectivityTestEnabled.value = data?.auto_connectivity_test ?? false
     switchNotifyEnabled.value = data?.enable_switch_notify ?? true
     roundRobinEnabled.value = data?.enable_round_robin ?? false
-    codexDegradationEnabled.value = data?.codex_degradation_resend_enabled ?? false
-    codexDegradationMaxResend.value = Number(data?.codex_degradation_max_resend ?? 3)
-    codexDegradationTokensInput.value = (data?.codex_degradation_reasoning_tokens ?? [516]).join(',')
+    codexPreflightModelGuardEnabled.value = data?.codex_preflight_model_guard_enabled ?? true
+    codexSentinelEnabled.value = data?.codex_sentinel_enabled ?? true
+    codexSentinelTriggerCount.value = data?.codex_sentinel_trigger_count ?? 2
+    codexSentinelAutoQuarantine.value = data?.codex_sentinel_auto_quarantine ?? true
+    codexSentinelQuarantineMinutes.value = data?.codex_sentinel_quarantine_minutes ?? 60
     codexTraceEnabled.value = data?.codex_trace_enabled ?? false
-    codexCapacityPreflightMaxWaitSec.value = Number(data?.codex_capacity_preflight_max_wait_sec ?? 16)
     autoUpdateEnabled.value = data?.auto_update ?? true
     notificationWebhookUrl.value = data?.notification_webhook_url ?? ''
     notificationWebhookMethod.value = normalizeNotificationWebhookMethod(data?.notification_webhook_method ?? 'POST')
@@ -175,11 +184,8 @@ const loadAppSettings = async () => {
     localStorage.setItem('app-settings-autoConnectivityTest', String(autoConnectivityTestEnabled.value))
     localStorage.setItem('app-settings-switchNotify', String(switchNotifyEnabled.value))
     localStorage.setItem('app-settings-roundRobin', String(roundRobinEnabled.value))
-    localStorage.setItem('app-settings-codexDegradation', String(codexDegradationEnabled.value))
-    localStorage.setItem('app-settings-codexDegradationMaxResend', String(codexDegradationMaxResend.value))
-    localStorage.setItem('app-settings-codexDegradationTokens', codexDegradationTokensInput.value)
+    cacheCodexGuardSettings()
     localStorage.setItem('app-settings-codexTrace', String(codexTraceEnabled.value))
-    localStorage.setItem('app-settings-codexCapacityPreflightMaxWaitSec', String(codexCapacityPreflightMaxWaitSec.value))
     localStorage.setItem('app-settings-autoUpdate', String(autoUpdateEnabled.value))
     localStorage.setItem('app-settings-notificationWebhookUrl', notificationWebhookUrl.value)
     localStorage.setItem('app-settings-notificationWebhookMethod', notificationWebhookMethod.value)
@@ -213,11 +219,12 @@ const loadAppSettings = async () => {
     autoConnectivityTestEnabled.value = false
     switchNotifyEnabled.value = true
     roundRobinEnabled.value = false
-    codexDegradationEnabled.value = false
-    codexDegradationMaxResend.value = 3
-    codexDegradationTokensInput.value = '516'
+    codexPreflightModelGuardEnabled.value = true
+    codexSentinelEnabled.value = true
+    codexSentinelTriggerCount.value = 2
+    codexSentinelAutoQuarantine.value = true
+    codexSentinelQuarantineMinutes.value = 60
     codexTraceEnabled.value = false
-    codexCapacityPreflightMaxWaitSec.value = 16
     notificationWebhookUrl.value = ''
     notificationWebhookMethod.value = 'POST'
     notificationWebhookHeaders.value = DEFAULT_NOTIFICATION_WEBHOOK_HEADERS
@@ -265,23 +272,12 @@ const persistAppSettings = async (): Promise<boolean> => {
     budgetCycleModeCodex.value = normalizedBudgetCycleModeCodex
     const normalizedNotificationWebhookMethod = normalizeNotificationWebhookMethod(notificationWebhookMethod.value)
     notificationWebhookMethod.value = normalizedNotificationWebhookMethod
-    const normalizedCodexDegradationMaxResend = Number.isFinite(codexDegradationMaxResend.value)
-      ? Math.min(Math.max(Math.floor(codexDegradationMaxResend.value), 1), 9)
-      : 3
-    codexDegradationMaxResend.value = normalizedCodexDegradationMaxResend
-    const normalizedCodexCapacityPreflightMaxWaitSec = Number.isFinite(codexCapacityPreflightMaxWaitSec.value)
-      ? Math.min(Math.max(Math.floor(codexCapacityPreflightMaxWaitSec.value), 2), 120)
-      : 16
-    codexCapacityPreflightMaxWaitSec.value = normalizedCodexCapacityPreflightMaxWaitSec
-    const normalizedCodexDegradationTokens = Array.from(
-      new Set(
-        codexDegradationTokensInput.value
-          .split(',')
-          .map((s) => parseInt(s.trim(), 10))
-          .filter((n) => Number.isFinite(n) && n > 0)
-      )
-    )
-    codexDegradationTokensInput.value = normalizedCodexDegradationTokens.join(',')
+    const triggerCount = Math.floor(codexSentinelTriggerCount.value)
+    codexSentinelTriggerCount.value = Number.isFinite(triggerCount) && triggerCount > 0 ? Math.min(triggerCount, 5) : 2
+    const minutes = Math.floor(codexSentinelQuarantineMinutes.value)
+    codexSentinelQuarantineMinutes.value = Number.isFinite(minutes) && minutes > 0
+      ? Math.min(Math.max(minutes, 5), 4320)
+      : 60
     const normalizedLogRefreshIntervalSec = Number.isFinite(logRefreshIntervalSec.value)
       ? Math.min(Math.max(Math.floor(logRefreshIntervalSec.value), 1), 600)
       : 30
@@ -315,11 +311,12 @@ const persistAppSettings = async (): Promise<boolean> => {
       auto_connectivity_test: autoConnectivityTestEnabled.value,
       enable_switch_notify: switchNotifyEnabled.value,
       enable_round_robin: roundRobinEnabled.value,
-      codex_degradation_resend_enabled: codexDegradationEnabled.value,
-      codex_degradation_max_resend: normalizedCodexDegradationMaxResend,
-      codex_degradation_reasoning_tokens: normalizedCodexDegradationTokens,
+      codex_preflight_model_guard_enabled: codexPreflightModelGuardEnabled.value,
+      codex_sentinel_enabled: codexSentinelEnabled.value,
+      codex_sentinel_trigger_count: codexSentinelTriggerCount.value,
+      codex_sentinel_auto_quarantine: codexSentinelAutoQuarantine.value,
+      codex_sentinel_quarantine_minutes: codexSentinelQuarantineMinutes.value,
       codex_trace_enabled: codexTraceEnabled.value,
-      codex_capacity_preflight_max_wait_sec: normalizedCodexCapacityPreflightMaxWaitSec,
       auto_update: autoUpdateEnabled.value,
       notification_webhook_url: notificationWebhookUrl.value.trim(),
       notification_webhook_method: normalizedNotificationWebhookMethod,
@@ -361,11 +358,8 @@ const persistAppSettings = async (): Promise<boolean> => {
     localStorage.setItem('app-settings-autoConnectivityTest', String(autoConnectivityTestEnabled.value))
     localStorage.setItem('app-settings-switchNotify', String(switchNotifyEnabled.value))
     localStorage.setItem('app-settings-roundRobin', String(roundRobinEnabled.value))
-    localStorage.setItem('app-settings-codexDegradation', String(codexDegradationEnabled.value))
-    localStorage.setItem('app-settings-codexDegradationMaxResend', String(codexDegradationMaxResend.value))
-    localStorage.setItem('app-settings-codexDegradationTokens', codexDegradationTokensInput.value)
+    cacheCodexGuardSettings()
     localStorage.setItem('app-settings-codexTrace', String(codexTraceEnabled.value))
-    localStorage.setItem('app-settings-codexCapacityPreflightMaxWaitSec', String(codexCapacityPreflightMaxWaitSec.value))
     localStorage.setItem('app-settings-autoUpdate', String(autoUpdateEnabled.value))
     localStorage.setItem('app-settings-notificationWebhookUrl', notificationWebhookUrl.value.trim())
     localStorage.setItem('app-settings-notificationWebhookMethod', normalizedNotificationWebhookMethod)
@@ -709,46 +703,75 @@ onMounted(async () => {
         :title="$t('components.general.title.codexDegradation')"
         storage-key="codexDegradation"
       >
-        <ListItem :label="$t('components.general.label.codexDegradation')">
-            <div class="toggle-with-hint">
-              <label class="mac-switch">
-                <input
-                  type="checkbox"
-                  :disabled="settingsLoading || saveBusy"
-                  v-model="codexDegradationEnabled"
-                  @change="persistAppSettings"
-                />
-                <span></span>
-              </label>
-              <span class="hint-text">{{ $t('components.general.label.codexDegradationHint') }}</span>
-            </div>
-          </ListItem>
-          <ListItem :label="$t('components.general.label.codexDegradationMaxResend')">
-            <div class="toggle-with-hint">
-              <select
-                class="mac-select"
-                :disabled="settingsLoading || saveBusy || !codexDegradationEnabled"
-                v-model="codexDegradationMaxResend"
-                @change="persistAppSettings"
-              >
-                <option v-for="n in 9" :key="n" :value="n">{{ n }}</option>
-              </select>
-              <span class="hint-text">{{ $t('components.general.label.codexDegradationMaxResendHint') }}</span>
-            </div>
-          </ListItem>
-          <ListItem :label="$t('components.general.label.codexDegradationThreshold')">
-            <div class="toggle-with-hint">
+        <ListItem :label="$t('components.general.label.codexPreflightModelGuardEnabled')">
+          <div class="toggle-with-hint">
+            <label class="mac-switch">
               <input
-                type="text"
-                class="mac-input"
-                :disabled="settingsLoading || saveBusy || !codexDegradationEnabled"
-                v-model="codexDegradationTokensInput"
-                placeholder="516,1030"
-                @blur="persistAppSettings"
+                type="checkbox"
+                :disabled="settingsLoading || saveBusy"
+                v-model="codexPreflightModelGuardEnabled"
+                @change="persistAppSettings"
               />
-              <span class="hint-text">{{ $t('components.general.label.codexDegradationThresholdHint') }}</span>
-            </div>
-          </ListItem>
+              <span></span>
+            </label>
+            <span class="hint-text">{{ $t('components.general.label.codexPreflightModelGuardEnabledHint') }}</span>
+          </div>
+        </ListItem>
+        <ListItem :label="$t('components.general.label.codexSentinelEnabled')">
+          <div class="toggle-with-hint">
+            <label class="mac-switch">
+              <input
+                type="checkbox"
+                :disabled="settingsLoading || saveBusy"
+                v-model="codexSentinelEnabled"
+                @change="persistAppSettings"
+              />
+              <span></span>
+            </label>
+            <span class="hint-text">{{ $t('components.general.label.codexSentinelEnabledHint') }}</span>
+          </div>
+        </ListItem>
+        <ListItem :label="$t('components.general.label.codexSentinelTriggerCount')">
+          <div class="toggle-with-hint">
+            <select
+              class="mac-select"
+              :disabled="settingsLoading || saveBusy || !codexSentinelEnabled"
+              v-model.number="codexSentinelTriggerCount"
+              @change="persistAppSettings"
+            >
+              <option v-for="n in 5" :key="n" :value="n">{{ n }}</option>
+            </select>
+            <span class="hint-text">{{ $t('components.general.label.codexSentinelTriggerCountHint') }}</span>
+          </div>
+        </ListItem>
+        <ListItem :label="$t('components.general.label.codexSentinelAutoQuarantine')">
+          <div class="toggle-with-hint">
+            <label class="mac-switch">
+              <input
+                type="checkbox"
+                :disabled="settingsLoading || saveBusy || !codexSentinelEnabled"
+                v-model="codexSentinelAutoQuarantine"
+                @change="persistAppSettings"
+              />
+              <span></span>
+            </label>
+            <span class="hint-text">{{ $t('components.general.label.codexSentinelAutoQuarantineHint') }}</span>
+          </div>
+        </ListItem>
+        <ListItem :label="$t('components.general.label.codexSentinelQuarantineMinutes')">
+          <div class="toggle-with-hint">
+            <input
+              type="number"
+              class="mac-input"
+              min="5"
+              max="4320"
+              :disabled="settingsLoading || saveBusy || !codexSentinelEnabled || !codexSentinelAutoQuarantine"
+              v-model.number="codexSentinelQuarantineMinutes"
+              @change="persistAppSettings"
+            />
+            <span class="hint-text">{{ $t('components.general.label.codexSentinelQuarantineMinutesHint') }}</span>
+          </div>
+        </ListItem>
       </CollapsibleSection>
 
       <CollapsibleSection
@@ -767,26 +790,6 @@ onMounted(async () => {
               <span></span>
             </label>
             <span class="hint-text">{{ $t('components.general.label.codexTraceHint') }}</span>
-          </div>
-        </ListItem>
-      </CollapsibleSection>
-
-      <CollapsibleSection
-        :title="$t('components.general.title.codexCapacity')"
-        storage-key="codexCapacity"
-      >
-        <ListItem :label="$t('components.general.label.codexCapacityPreflightMaxWait')">
-          <div class="toggle-with-hint">
-            <input
-              type="number"
-              class="mac-input"
-              min="2"
-              max="120"
-              :disabled="settingsLoading || saveBusy"
-              v-model.number="codexCapacityPreflightMaxWaitSec"
-              @change="persistAppSettings"
-            />
-            <span class="hint-text">{{ $t('components.general.label.codexCapacityPreflightMaxWaitHint') }}</span>
           </div>
         </ListItem>
       </CollapsibleSection>
