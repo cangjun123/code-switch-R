@@ -59,17 +59,19 @@
     "shortcut": "Shortcut key"
   },
   "sidebar": {
-    "home": "Home",
+    "home": "Providers",
+    "apiKeys": "API Keys",
     "prompts": "Prompts",
     "mcp": "MCP",
     "skill": "Skills",
     "gemini": "Gemini",
     "availability": "Availability",
-    "speedtest": "Speed Test",
+    "speedtest": "Latency",
     "env": "Env Check",
-    "logs": "Logs",
-    "console": "Console",
-    "settings": "Settings"
+    "logs": "Request Logs",
+    "console": "Runtime Logs",
+    "settings": "Settings",
+    "gatewayRunning": "Gateway Active"
   },
   "availability": {
     "title": "Availability Monitor",

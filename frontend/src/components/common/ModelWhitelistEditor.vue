@@ -4,6 +4,9 @@
       <label class="editor-label">
         <span>{{ $t('components.provider.modelWhitelist.label') }}</span>
       </label>
+      <button type="button" class="examples-toggle" :aria-expanded="showExamples" @click="showExamples = !showExamples">
+        {{ locale.startsWith('zh') ? (showExamples ? '收起示例' : '查看示例') : (showExamples ? 'Hide examples' : 'Show examples') }}
+      </button>
     </div>
 
     <!-- 已添加的模型列表 -->
@@ -50,7 +53,7 @@
     </div>
 
     <!-- 通配符示例和说明 -->
-    <div class="help-text">
+    <div v-if="showExamples" class="help-text">
       <p class="help-example">
         <strong>{{ $t('components.provider.modelWhitelist.examples.title') }}</strong>
       </p>
@@ -71,8 +74,12 @@
 
 <script setup lang="ts">
 import { ref, computed, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseInput from './BaseInput.vue'
 import BaseButton from './BaseButton.vue'
+
+const { locale } = useI18n()
+const showExamples = ref(false)
 
 interface Props {
   modelValue?: Record<string, boolean>
@@ -137,7 +144,7 @@ watch(
 .model-whitelist-editor {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 5px;
 }
 
 .editor-header {
@@ -146,32 +153,43 @@ watch(
   justify-content: space-between;
 }
 
+.examples-toggle {
+  background: none;
+  border: 0;
+  color: var(--mac-accent);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
 .editor-label {
   display: flex;
   align-items: center;
   gap: 6px;
   font-weight: 500;
   font-size: 0.875rem;
-  color: var(--foreground);
+  color: var(--mac-text);
 }
 
 .model-tags {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 10px;
-  background-color: var(--background-secondary);
+  padding: 5px;
+  background-color: var(--mac-surface-strong);
   border-radius: 8px;
   min-height: 44px;
 }
 
 .model-tag {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 4px 8px 4px 10px;
-  background-color: var(--background);
-  border: 1px solid var(--border);
+  background-color: var(--mac-surface);
+  border: 1px solid var(--mac-border);
   border-radius: 6px;
   font-size: 0.8125rem;
   line-height: 1.4;
@@ -179,16 +197,16 @@ watch(
 }
 
 .model-tag:hover {
-  background-color: var(--background-hover);
+  background-color: var(--mac-divider);
 }
 
 .model-name {
-  color: var(--foreground);
-  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  color: var(--mac-text);
+  font-family: var(--font-mono);
 }
 
 .model-name.wildcard {
-  color: var(--accent-primary);
+  color: var(--mac-accent);
   font-weight: 500;
 }
 
@@ -199,7 +217,7 @@ watch(
   padding: 2px;
   border: none;
   background: none;
-  color: var(--foreground-muted);
+  color: var(--mac-text-secondary);
   cursor: pointer;
   border-radius: 3px;
   transition: all 0.2s;
@@ -218,20 +236,21 @@ watch(
 
 .model-input-row :deep(input) {
   flex: 1;
-  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  min-width: 0;
+  font-family: var(--font-mono);
 }
 
 .help-text {
   padding: 12px;
-  background-color: var(--background-secondary);
+  background-color: var(--mac-surface-strong);
   border-radius: 8px;
   font-size: 0.8125rem;
-  color: var(--foreground-muted);
+  color: var(--mac-text-secondary);
 }
 
 .help-example {
   margin-bottom: 8px;
-  color: var(--foreground);
+  color: var(--mac-text);
 }
 
 .help-list {
@@ -247,11 +266,11 @@ watch(
 
 .help-list code {
   padding: 2px 6px;
-  background-color: var(--background);
-  border: 1px solid var(--border);
+  background-color: var(--mac-surface);
+  border: 1px solid var(--mac-border);
   border-radius: 4px;
-  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
-  color: var(--accent-primary);
+  color: var(--mac-accent);
 }
 </style>

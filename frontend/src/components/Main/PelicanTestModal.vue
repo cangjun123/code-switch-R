@@ -287,8 +287,8 @@ onUnmounted(() => {
 .pelican-placeholder { height: 380px; display: flex; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box; font-size: 13px; opacity: .65; text-align: center; }
 .pelican-code pre { height: 380px; margin: 0; padding: 12px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; box-sizing: border-box; font-size: 12px; user-select: text; }
 .pelican-tabs { display: none; }
-:global(html.dark) .pelican-model, :global(html.dark) .pelican-panel, :global(html.dark) .pelican-panel h3 { border-color: #475569; }
-:global(html.dark) .pelican-error { color: #f87171; }
+html.dark .pelican-model, html.dark .pelican-panel, html.dark .pelican-panel h3 { border-color: #475569; }
+html.dark .pelican-error { color: #f87171; }
 @media (max-width: 700px) {
   .pelican-panels { grid-template-columns: 1fr; }
   .pelican-tabs { display: flex; gap: 8px; }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch, nextTick } from 'vue'
 import ProviderInfoSettings from './ProviderInfoSettings.vue'
 import type { UpstreamInfoConfig } from '../../services/providerInfo'
 import { useI18n } from 'vue-i18n'
@@ -14,9 +14,8 @@ import BaseButton from '../common/BaseButton.vue'
 import BaseInput from '../common/BaseInput.vue'
 import ModelWhitelistEditor from '../common/ModelWhitelistEditor.vue'
 import ModelMappingEditor from '../common/ModelMappingEditor.vue'
-import CLIConfigEditor from '../common/CLIConfigEditor.vue'
+import InfoTip from '../common/InfoTip.vue'
 import lobeIcons from '../../icons/lobeIconMap'
-import type { CLIPlatform } from '../../services/cliConfig'
 
 export type ProviderTab = 'claude' | 'codex' | 'gemini' | 'gpt-image' | 'others'
 
@@ -85,9 +84,9 @@ const emit = defineEmits<{
   (e: 'update:iconSearchQuery', value: string): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 
-type FormTab = 'general' | 'protocol' | 'routing' | 'cli'
+type FormTab = 'general' | 'protocol' | 'routing'
 const activeFormTab = ref<FormTab>('general')
 
 const iconSvg = (name: string) => {
@@ -127,721 +126,307 @@ const waitTimeoutPlaceholder = computed(() =>
     ? t('components.main.form.placeholders.concurrencyWaitFailoverSeconds')
     : t('components.main.form.placeholders.concurrencyWaitSeconds')
 )
+
+const zh = computed(() => locale.value.startsWith('zh'))
+const tabs = computed(() => [
+  { id: 'general', label: zh.value ? '基础配置' : 'General' },
+  { id: 'routing', label: zh.value ? '调度与模型' : 'Routing & models' },
+  { id: 'protocol', label: zh.value ? '协议兼容' : 'Compatibility' },
+] as const)
+const showKey = ref(false)
+const customAuth = ref(false)
+const balanceOpen = ref(false)
+
+watch(() => props.open, (isOpen) => {
+  if (!isOpen) return
+  activeFormTab.value = 'general'
+  showKey.value = false
+  customAuth.value = !!props.customAuthHeader.trim()
+  const info: (UpstreamInfoConfig & { enabled?: boolean }) | undefined = props.form.upstreamInfo
+  balanceOpen.value = info?.enabled ?? !!info?.type
+  revealError()
+}, { immediate: true })
+
+function revealError() {
+  if (props.errors.name || props.errors.apiUrl) activeFormTab.value = 'general'
+  else if (props.errors.maxConcurrency) activeFormTab.value = 'routing'
+}
+watch(() => [props.errors.name, props.errors.apiUrl, props.errors.maxConcurrency], revealError)
+
+function revealInvalid(event: Event) {
+  const input = event.target as HTMLInputElement
+  if (input.closest('details')) balanceOpen.value = true
+  activeFormTab.value = input.closest('.routing') ? 'routing' : 'general'
+  nextTick(() => input.form?.querySelector<HTMLElement>(':invalid')?.focus())
+}
+
+function submit() {
+  emit('submit')
+  // Repeated submissions may produce the same validation error.
+  nextTick(revealError)
+}
+
+function changeAuth(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  customAuth.value = value === 'custom'
+  if (!customAuth.value) {
+    emit('update:customAuthHeader', '')
+    emit('update:selectedAuthType', value)
+  }
+}
+
+const label = (key: string) => t('components.main.form.labels.' + key)
+const hint = (key: string) => t('components.main.form.hints.' + key)
+const placeholder = (key: string) => t('components.main.form.placeholders.' + key)
+const routingSwitches = computed(() => [
+  { field: 'availabilityMonitorEnabled', key: 'availabilityMonitor', visible: true },
+  { field: 'connectivityAutoBlacklist', key: 'connectivityAutoBlacklist', visible: props.form.availabilityMonitorEnabled },
+  { field: 'neverBlacklist', key: 'neverBlacklist', visible: props.tabId !== 'others' },
+].filter(item => item.visible))
+const protocolSwitches = computed(() => {
+  switch (props.tabId) {
+    case 'codex': return ['codexMultiAgentNamespaceRewrite', 'bridgeResponsesInstructions', 'forceResponsesStoreFalse']
+    case 'gemini': return ['fixFunctionCallFragments']
+    case 'gpt-image': return ['imageAsyncMode']
+    default: return []
+  }
+})
 </script>
 
 <template>
   <BaseModal :open="open" :title="modalTitle" @close="emit('close')">
-    <!-- Form Tab Navigation -->
     <div class="modal-tabs">
-      <button
-        type="button"
-        :class="['modal-tab-btn', { active: activeFormTab === 'general' }]"
-        @click="activeFormTab = 'general'"
-      >
-        {{ t('components.main.form.tabs.general', '基本配置') }}
-      </button>
-      <button
-        type="button"
-        :class="['modal-tab-btn', { active: activeFormTab === 'protocol' }]"
-        @click="activeFormTab = 'protocol'"
-      >
-        {{ t('components.main.form.tabs.protocol', '协议与高级') }}
-      </button>
-      <button
-        type="button"
-        :class="['modal-tab-btn', { active: activeFormTab === 'routing' }]"
-        @click="activeFormTab = 'routing'"
-      >
-        {{ t('components.main.form.tabs.routing', '调度与模型') }}
-      </button>
-      <button
-        v-if="tabId !== 'gpt-image'"
-        type="button"
-        :class="['modal-tab-btn', { active: activeFormTab === 'cli' }]"
-        @click="activeFormTab = 'cli'"
-      >
-        {{ t('components.main.form.tabs.cli', 'CLI 注入') }}
+      <button v-for="tab in tabs" :key="tab.id" type="button"
+        :aria-pressed="activeFormTab === tab.id" @click="activeFormTab = tab.id">
+        {{ tab.label }}
       </button>
     </div>
-
-    <form class="vendor-form" @submit.prevent="emit('submit')">
-      <!-- Tab 1: 基本配置 -->
-      <div v-show="activeFormTab === 'general'" class="tab-pane">
-        <ProviderInfoSettings :form="form" :open="open" />
-        <label class="form-field">
-          <span class="label-row">
-            {{ t('components.main.form.labels.name') }}
-            <span v-if="errors.name" class="field-error">{{ errors.name }}</span>
-          </span>
-          <BaseInput
-            v-model="form.name"
-            type="text"
-            :placeholder="t('components.main.form.placeholders.name')"
-            :disabled="!!editingId && tabId === 'gemini'"
-            required
-          />
-          <span v-if="editingId && tabId !== 'gemini'" class="field-hint">
-            {{ t('components.main.form.renameHint') }}
-          </span>
-        </label>
-
-        <label class="form-field">
-          <span class="label-row">
-            {{ t('components.main.form.labels.apiUrl') }}
-            <span v-if="errors.apiUrl" class="field-error">{{ errors.apiUrl }}</span>
-          </span>
-          <BaseInput
-            v-model="form.apiUrl"
-            type="text"
-            :placeholder="t('components.main.form.placeholders.apiUrl')"
-            required
-            :class="{ 'has-error': !!errors.apiUrl }"
-          />
-        </label>
-
-        <label class="form-field">
-          <span>{{ t('components.main.form.labels.apiKey') }}</span>
-          <BaseInput
-            v-model="form.apiKey"
-            type="text"
-            :placeholder="t('components.main.form.placeholders.apiKey')"
-          />
-        </label>
-
-        <label class="form-field">
-          <span>{{ t('components.main.form.labels.officialSite') }}</span>
-          <BaseInput
-            v-model="form.officialSite"
-            type="text"
-            :placeholder="t('components.main.form.placeholders.officialSite')"
-          />
-        </label>
-
-        <!-- API 端点（可选，Gemini 使用原生路径，不支持自定义端点）-->
-        <label v-if="tabId !== 'gemini'" class="form-field">
-          <span>{{ t('components.main.form.labels.apiEndpoint') }}</span>
-          <BaseInput
-            v-model="form.apiEndpoint"
-            type="text"
-            :placeholder="t('components.main.form.placeholders.apiEndpoint')"
-          />
-          <span class="field-hint">{{ t('components.main.form.hints.apiEndpoint') }}</span>
-        </label>
-
-        <!-- 图标选择 -->
-        <div class="form-field">
-          <span>{{ t('components.main.form.labels.icon') }}</span>
-          <Listbox v-model="form.icon" v-slot="{ open: iconOpen }" class="w-full">
-            <div class="icon-select">
-              <ListboxButton class="icon-select-button">
-                <span class="icon-preview" v-html="iconSvg(form.icon)" aria-hidden="true"></span>
-                <span class="icon-select-label">{{ form.icon }}</span>
-                <svg viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M6 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                </svg>
-              </ListboxButton>
-              <ListboxOptions v-if="iconOpen" class="icon-select-options">
-                <div class="icon-search-wrapper">
-                  <input
-                    :value="iconSearchQuery"
-                    type="text"
-                    class="icon-search-input"
-                    :placeholder="t('components.main.form.placeholders.searchIcon')"
-                    @input="emit('update:iconSearchQuery', ($event.target as HTMLInputElement).value)"
-                    @click.stop
-                    @keydown.stop
-                  />
-                </div>
-                <ListboxOption
-                  v-for="iconName in filteredIconOptions"
-                  :key="iconName"
-                  :value="iconName"
-                  v-slot="{ active, selected }"
-                >
-                  <div :class="['icon-option', { active, selected }]">
-                    <span class="icon-preview" v-html="iconSvg(iconName)" aria-hidden="true"></span>
-                    <span class="icon-name">{{ iconName }}</span>
-                  </div>
-                </ListboxOption>
-                <div v-if="filteredIconOptions.length === 0" class="icon-no-results">
-                  {{ t('components.main.form.noIconResults') }}
-                </div>
-              </ListboxOptions>
-            </div>
-          </Listbox>
-        </div>
-
-        <div class="switch-card-group">
-          <div class="switch-card-row">
-            <div class="switch-label-col">
-              <span class="switch-title">{{ t('components.main.form.labels.enabled') }}</span>
-            </div>
-            <div class="switch-inline">
-              <label class="mac-switch">
-                <input type="checkbox" v-model="form.enabled" />
-                <span></span>
-              </label>
-              <span class="switch-text">
-                {{ form.enabled ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- Tab 2: 协议与高级 -->
-      <div v-show="activeFormTab === 'protocol'" class="tab-pane">
-        <div v-if="tabId === 'gemini'" class="switch-card-group">
-          <div class="switch-card-row">
-            <div class="switch-label-col">
-              <span id="gemini-fragments-label" class="switch-title">{{ t('components.main.form.labels.fixFunctionCallFragments') }}</span>
-              <span class="field-hint">{{ t('components.main.form.labels.fixFunctionCallFragmentsHint') }}</span>
-            </div>
-            <div class="switch-inline">
-              <label class="mac-switch">
-                <input v-model="form.fixFunctionCallFragments" type="checkbox" aria-labelledby="gemini-fragments-label" />
-                <span></span>
-              </label>
-              <span class="switch-text">
-                {{ form.fixFunctionCallFragments ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-              </span>
-            </div>
-          </div>
-        </div>
-        <!-- 上游协议类型（Gemini 仅支持原生协议；GPT 生图固定走 OpenAI Images 接口）-->
-        <div v-if="tabId !== 'gemini' && tabId !== 'gpt-image'" class="form-field">
-          <span>{{ t('components.main.form.labels.upstreamProtocol') }}</span>
-          <Listbox v-model="form.upstreamProtocol" v-slot="{ open: protoOpen }" class="w-full">
-            <div class="level-select">
-              <ListboxButton class="level-select-button">
-                <span class="level-label">
-                  {{ upstreamProtocolOptions.find((item) => item.value === form.upstreamProtocol)?.label || form.upstreamProtocol }}
-                </span>
-                <svg viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M6 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                </svg>
-              </ListboxButton>
-              <ListboxOptions
-                v-if="protoOpen"
-                :class="['level-select-options', { dark: resolvedTheme === 'dark' }]"
-              >
-                <ListboxOption
-                  v-for="option in upstreamProtocolOptions"
-                  :key="option.value"
-                  :value="option.value"
-                  v-slot="{ active, selected }"
-                >
-                  <div :class="['level-option', { active, selected }]">
-                    <span class="level-name">{{ option.label }}</span>
-                    <span class="level-desc">{{ option.desc }}</span>
-                  </div>
-                </ListboxOption>
-              </ListboxOptions>
-            </div>
-          </Listbox>
-          <span class="field-hint">{{ t('components.main.form.hints.upstreamProtocol') }}</span>
-        </div>
-
-        <!-- Codex 专有设置 -->
-        <template v-if="tabId === 'codex'">
+    <form id="provider-edit-form" @submit.prevent="submit" @invalid.capture="revealInvalid">
+      <div v-show="activeFormTab === 'general'" class="pane">
+        <div class="grid name-row">
           <div class="form-field">
-            <span>{{ t('components.main.form.labels.openAIEndpointMode') }}</span>
-            <Listbox v-model="form.openAIEndpointMode" v-slot="{ open: modeOpen }" class="w-full">
-              <div class="level-select">
-                <ListboxButton class="level-select-button">
-                  <span class="level-label">
-                    {{ openAiEndpointModeOptions.find((item) => item.value === form.openAIEndpointMode)?.label || form.openAIEndpointMode }}
-                  </span>
-                  <svg viewBox="0 0 20 20" aria-hidden="true">
-                    <path d="M6 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                  </svg>
-                </ListboxButton>
-                <ListboxOptions
-                  v-if="modeOpen"
-                  :class="['level-select-options', { dark: resolvedTheme === 'dark' }]"
-                >
-                  <ListboxOption
-                    v-for="option in openAiEndpointModeOptions"
-                    :key="option.value"
-                    :value="option.value"
-                    v-slot="{ active, selected }"
-                  >
-                    <div :class="['level-option', { active, selected }]">
-                      <span class="level-name">{{ option.label }}</span>
-                      <span class="level-desc">{{ option.desc }}</span>
-                    </div>
-                  </ListboxOption>
-                </ListboxOptions>
-              </div>
-            </Listbox>
-            <span class="field-hint">{{ t('components.main.form.hints.openAIEndpointMode') }}</span>
-          </div>
-
-          <!-- Codex 兼容性开关组（统一对齐布局） -->
-          <div class="switch-card-group">
-            <div class="switch-card-row">
-              <div class="switch-label-col">
-                <span class="switch-title">{{ t('components.main.form.labels.codexMultiAgentNamespaceRewrite') }}</span>
-                <span class="field-hint">{{ t('components.main.form.hints.codexMultiAgentNamespaceRewrite') }}</span>
-              </div>
-              <div class="switch-inline">
-                <label class="mac-switch">
-                  <input type="checkbox" v-model="form.codexMultiAgentNamespaceRewrite" />
-                  <span></span>
-                </label>
-                <span class="switch-text">
-                  {{ form.codexMultiAgentNamespaceRewrite ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-                </span>
-              </div>
-            </div>
-
-            <div class="switch-card-row">
-              <div class="switch-label-col">
-                <span class="switch-title">{{ t('components.main.form.labels.bridgeResponsesInstructions') }}</span>
-                <span class="field-hint">{{ t('components.main.form.hints.bridgeResponsesInstructions') }}</span>
-              </div>
-              <div class="switch-inline">
-                <label class="mac-switch">
-                  <input type="checkbox" v-model="form.bridgeResponsesInstructions" />
-                  <span></span>
-                </label>
-                <span class="switch-text">
-                  {{ form.bridgeResponsesInstructions ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-                </span>
-              </div>
-            </div>
-
-            <div class="switch-card-row">
-              <div class="switch-label-col">
-                <span class="switch-title">{{ t('components.main.form.labels.forceResponsesStoreFalse') }}</span>
-                <span class="field-hint">{{ t('components.main.form.hints.forceResponsesStoreFalse') }}</span>
-              </div>
-              <div class="switch-inline">
-                <label class="mac-switch">
-                  <input type="checkbox" v-model="form.forceResponsesStoreFalse" />
-                  <span></span>
-                </label>
-                <span class="switch-text">
-                  {{ form.forceResponsesStoreFalse ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-                </span>
-              </div>
-            </div>
-          </div>
-
-          <label class="form-field">
-            <span>{{ t('components.main.form.labels.dropResponsesFields') }}</span>
-            <BaseInput
-              v-model="form.dropResponsesFieldsText"
-              type="text"
-              :placeholder="t('components.main.form.placeholders.dropResponsesFields')"
-            />
-            <span class="field-hint">{{ t('components.main.form.hints.dropResponsesFields') }}</span>
-          </label>
-        </template>
-
-        <!-- GPT-Image 专有设置 -->
-        <template v-if="tabId === 'gpt-image'">
-          <label class="form-field">
-            <span>{{ t('components.main.form.labels.dropImageFields') }}</span>
-            <BaseInput
-              v-model="form.dropImageFieldsText"
-              type="text"
-              :placeholder="t('components.main.form.placeholders.dropImageFields')"
-            />
-            <span class="field-hint">{{ t('components.main.form.hints.dropImageFields') }}</span>
-          </label>
-
-          <div class="switch-card-group">
-            <div class="switch-card-row">
-              <div class="switch-label-col">
-                <span class="switch-title">{{ t('components.main.form.labels.imageAsyncMode') }}</span>
-                <span class="field-hint">{{ t('components.main.form.hints.imageAsyncMode') }}</span>
-              </div>
-              <div class="switch-inline">
-                <label class="mac-switch">
-                  <input type="checkbox" v-model="form.imageAsyncMode" />
-                  <span></span>
-                </label>
-                <span class="switch-text">
-                  {{ form.imageAsyncMode ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-                </span>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <!-- 认证方式（Gemini 固定使用 x-goog-api-key）-->
-        <div v-if="tabId !== 'gemini'" class="form-field">
-          <span>{{ t('components.main.form.labels.connectivityAuthType') }}</span>
-          <Listbox
-            :model-value="selectedAuthType"
-            @update:model-value="emit('update:selectedAuthType', $event)"
-            v-slot="{ open: authOpen }"
-            class="w-full"
-          >
-            <div class="level-select">
-              <ListboxButton class="level-select-button">
-                <span class="level-label">
-                  {{ authTypeOptions.find((item) => item.value === selectedAuthType)?.label || selectedAuthType }}
-                </span>
-                <svg viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M6 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                </svg>
-              </ListboxButton>
-              <ListboxOptions
-                v-if="authOpen"
-                :class="['level-select-options', { dark: resolvedTheme === 'dark' }]"
-              >
-                <ListboxOption
-                  v-for="option in authTypeOptions"
-                  :key="option.value"
-                  :value="option.value"
-                  v-slot="{ active, selected }"
-                >
-                  <div :class="['level-option', { active, selected }]">
-                    <span class="level-name">{{ option.label }}</span>
-                  </div>
-                </ListboxOption>
-              </ListboxOptions>
-            </div>
-          </Listbox>
-          <BaseInput
-            :model-value="customAuthHeader"
-            @update:model-value="emit('update:customAuthHeader', $event)"
-            type="text"
-            :placeholder="t('components.main.form.placeholders.customAuthHeader')"
-            class="mt-2"
-          />
-          <span class="field-hint">{{ t('components.main.form.hints.connectivityAuthType') }}</span>
-        </div>
-      </div>
-
-      <!-- Tab 3: 调度与模型 -->
-      <div v-show="activeFormTab === 'routing'" class="tab-pane">
-        <!-- 优先级权重 Level -->
-        <div class="form-field">
-          <span>{{ t('components.main.form.labels.level') }}</span>
-          <Listbox v-model="form.level" v-slot="{ open: levelOpen }" class="w-full">
-            <div class="level-select">
-              <ListboxButton class="level-select-button">
-                <span class="level-badge" :class="`level-${form.level || 1}`">
-                  L{{ form.level || 1 }}
-                </span>
-                <span class="level-label">
-                  Level {{ form.level || 1 }} - {{ getLevelDescription(form.level || 1) }}
-                </span>
-                <svg viewBox="0 0 20 20" aria-hidden="true">
-                  <path d="M6 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
-                </svg>
-              </ListboxButton>
-              <ListboxOptions
-                v-if="levelOpen"
-                :class="['level-select-options', { dark: resolvedTheme === 'dark' }]"
-              >
-                <ListboxOption
-                  v-for="lvl in 10"
-                  :key="lvl"
-                  :value="lvl"
-                  v-slot="{ active, selected }"
-                >
-                  <div :class="['level-option', { active, selected }]">
-                    <span class="level-badge" :class="`level-${lvl}`">L{{ lvl }}</span>
-                    <span class="level-name">Level {{ lvl }} - {{ getLevelDescription(lvl) }}</span>
-                  </div>
-                </ListboxOption>
-              </ListboxOptions>
-            </div>
-          </Listbox>
-          <span class="field-hint">{{ t('components.main.form.hints.level') }}</span>
-        </div>
-
-        <!-- 渠道并发限制 -->
-        <div class="concurrency-config-box" :class="{ dark: resolvedTheme === 'dark' }">
-          <label class="form-field">
-            <span class="label-row">
-              {{ t('components.main.form.labels.maxConcurrency') }}
-              <span v-if="errors.maxConcurrency" class="field-error">{{ errors.maxConcurrency }}</span>
+            <span><label for="provider-name">{{ label('name') }}</label>
+              <InfoTip v-if="editingId && tabId !== 'gemini'" :text="t('components.main.form.renameHint')" />
+              <span v-if="errors.name" class="field-error">{{ errors.name }}</span>
             </span>
-            <BaseInput
-              v-model="form.maxConcurrencyText"
-              type="number"
-              :placeholder="t('components.main.form.placeholders.maxConcurrency')"
-            />
-            <span class="field-hint">{{ t('components.main.form.hints.maxConcurrency') }}</span>
+            <BaseInput id="provider-name" v-model="form.name" :placeholder="placeholder('name')" :disabled="!!editingId && tabId === 'gemini'" required />
+          </div>
+          <div class="switch-row enabled">
+            {{ label('enabled') }}
+            <label class="mac-switch sm">
+              <input v-model="form.enabled" type="checkbox" :aria-label="label('enabled')" />
+              <span></span>
+            </label>
+          </div>
+        </div>
+        <div class="grid">
+          <label class="form-field">
+            <span>{{ label('apiUrl') }} <span v-if="errors.apiUrl" class="field-error">{{ errors.apiUrl }}</span></span>
+            <BaseInput v-model="form.apiUrl" :placeholder="placeholder('apiUrl')" required :class="{ 'has-error': !!errors.apiUrl }" />
           </label>
-
-          <div v-if="activeMaxConcurrency > 0" class="concurrency-subfields">
+          <div class="form-field">
+            <span>{{ label('apiKey') }}</span>
+            <div class="secret">
+              <BaseInput v-model="form.apiKey" :type="showKey ? 'text' : 'password'" :aria-label="label('apiKey')" :placeholder="placeholder('apiKey')" />
+              <button type="button" :aria-pressed="showKey" @click="showKey = !showKey">
+                {{ zh ? (showKey ? '隐藏' : '显示') : (showKey ? 'Hide' : 'Show') }}
+              </button>
+            </div>
+          </div>
+          <div v-if="tabId !== 'gemini' && tabId !== 'gpt-image'" class="form-field">
+            <span><label for="provider-upstreamProtocol">{{ label('upstreamProtocol') }}</label> <InfoTip :text="hint('upstreamProtocol')" /></span>
+            <select id="provider-upstreamProtocol" v-model="form.upstreamProtocol">
+              <option v-for="opt in upstreamProtocolOptions" :key="opt.value" :value="opt.value" :title="opt.desc">{{ opt.label }}</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <span><label for="provider-level">{{ zh ? '调度等级 Level' : 'Routing level' }}</label> <InfoTip :text="hint('level')" /></span>
+            <select id="provider-level" :value="form.level || 1" @change="form.level = Number(($event.target as HTMLSelectElement).value)">
+              <option v-for="level in 10" :key="level" :value="level">Level {{ level }} · {{ getLevelDescription(level) }}</option>
+            </select>
+          </div>
+        </div>
+        <div v-if="tabId !== 'gemini'" class="grid">
+          <div class="form-field">
+            <span><label for="provider-apiEndpoint">{{ label('apiEndpoint') }}</label> <InfoTip :text="hint('apiEndpoint')" /></span>
+            <BaseInput id="provider-apiEndpoint" v-model="form.apiEndpoint" :placeholder="placeholder('apiEndpoint')" />
+          </div>
+          <div class="form-field">
+            <span>{{ label('connectivityAuthType') }} <InfoTip :text="hint('connectivityAuthType')" /></span>
+            <div class="auth">
+              <select :aria-label="label('connectivityAuthType')" :value="customAuth ? 'custom' : selectedAuthType" @change="changeAuth">
+                <option v-for="opt in authTypeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+                <option value="custom">{{ zh ? '自定义' : 'Custom' }}</option>
+              </select>
+              <BaseInput v-if="customAuth" :model-value="customAuthHeader" :placeholder="placeholder('customAuthHeader')"
+                required @update:model-value="emit('update:customAuthHeader', $event)" />
+            </div>
+          </div>
+        </div>
+        <details>
+          <summary>{{ zh ? '外观图标与官网地址' : 'Icon and website' }}</summary>
+          <div class="grid">
             <div class="form-field">
-              <span>{{ t('components.main.form.labels.concurrencyOverflow') }}</span>
-              <Listbox v-model="form.concurrencyOverflow" v-slot="{ open: overflowOpen }" class="w-full">
-                <div class="level-select">
-                  <ListboxButton class="level-select-button">
-                    <span class="level-label">
-                      {{
-                        concurrencyOverflowOptions.find((item) => item.value === (form.concurrencyOverflow || 'wait'))?.label ||
-                        concurrencyOverflowOptions[0].label
-                      }}
-                    </span>
+              <span>{{ t('components.main.form.labels.icon') }}</span>
+              <Listbox v-model="form.icon" v-slot="{ open: iconOpen }" class="w-full">
+                <div class="icon-select">
+                  <ListboxButton class="icon-select-button">
+                    <span class="icon-preview" v-html="iconSvg(form.icon)" aria-hidden="true"></span>
+                    <span class="icon-select-label">{{ form.icon }}</span>
                     <svg viewBox="0 0 20 20" aria-hidden="true">
                       <path d="M6 8l4 4 4-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" fill="none" />
                     </svg>
                   </ListboxButton>
-                  <ListboxOptions
-                    v-if="overflowOpen"
-                    :class="['level-select-options', { dark: resolvedTheme === 'dark' }]"
-                  >
+                  <ListboxOptions v-if="iconOpen" class="icon-select-options">
+                    <div class="icon-search-wrapper">
+                      <input
+                        :value="iconSearchQuery"
+                        type="text"
+                        class="icon-search-input"
+                        :placeholder="t('components.main.form.placeholders.searchIcon')"
+                        @input="emit('update:iconSearchQuery', ($event.target as HTMLInputElement).value)"
+                        @click.stop
+                        @keydown.stop
+                      />
+                    </div>
                     <ListboxOption
-                      v-for="option in concurrencyOverflowOptions"
-                      :key="option.value"
-                      :value="option.value"
+                      v-for="iconName in filteredIconOptions"
+                      :key="iconName"
+                      :value="iconName"
                       v-slot="{ active, selected }"
                     >
-                      <div :class="['level-option', { active, selected }]">
-                        <span class="level-name">{{ option.label }}</span>
-                        <span class="level-desc">{{ option.desc }}</span>
+                      <div :class="['icon-option', { active, selected }]">
+                        <span class="icon-preview" v-html="iconSvg(iconName)" aria-hidden="true"></span>
+                        <span class="icon-name">{{ iconName }}</span>
                       </div>
                     </ListboxOption>
+                    <div v-if="filteredIconOptions.length === 0" class="icon-no-results">
+                      {{ t('components.main.form.noIconResults') }}
+                    </div>
                   </ListboxOptions>
                 </div>
               </Listbox>
-              <span class="field-hint">{{ t('components.main.form.hints.concurrencyOverflow') }}</span>
             </div>
-
-            <label v-if="(form.concurrencyOverflow || 'wait') !== 'failover'" class="form-field">
-              <span>{{ t('components.main.form.labels.concurrencyWaitSeconds') }}</span>
-              <BaseInput
-                v-model="form.concurrencyWaitSecondsText"
-                type="number"
-                :placeholder="waitTimeoutPlaceholder"
-              />
-              <span class="field-hint">{{ t('components.main.form.hints.concurrencyWaitSeconds') }}</span>
-            </label>
-
             <label class="form-field">
-              <span>{{ t('components.main.form.labels.concurrencyGroup') }}</span>
-              <BaseInput
-                v-model="form.concurrencyGroup"
-                type="text"
-                :placeholder="t('components.main.form.placeholders.concurrencyGroup')"
-              />
-              <span class="field-hint">{{ t('components.main.form.hints.concurrencyGroup') }}</span>
+              <span>{{ label('officialSite') }}</span>
+              <BaseInput v-model="form.officialSite" :placeholder="placeholder('officialSite')" />
+            </label>
+          </div>
+        </details>
+        <details :open="balanceOpen" @toggle="balanceOpen = ($event.target as HTMLDetailsElement).open">
+          <summary>{{ zh ? '上游账户与余额查询' : 'Upstream account and balance' }}</summary>
+          <ProviderInfoSettings :form="form" :open="open" />
+        </details>
+      </div>
+
+      <div v-show="activeFormTab === 'routing'" class="pane routing">
+        <div class="grid concurrency">
+          <div class="form-field">
+            <span><label for="provider-maxConcurrencyText">{{ zh ? '最大并发' : 'Max concurrency' }}</label> <InfoTip :text="hint('maxConcurrency')" /></span>
+            <BaseInput id="provider-maxConcurrencyText" v-model="form.maxConcurrencyText" type="number" :placeholder="placeholder('maxConcurrency')" />
+            <span v-if="errors.maxConcurrency" class="field-error">{{ errors.maxConcurrency }}</span>
+          </div>
+          <template v-if="activeMaxConcurrency > 0">
+            <div class="form-field">
+              <span><label for="provider-concurrencyOverflow">{{ zh ? '溢出策略' : 'Overflow' }}</label> <InfoTip :text="hint('concurrencyOverflow')" /></span>
+              <select id="provider-concurrencyOverflow" :value="form.concurrencyOverflow || 'wait'" @change="form.concurrencyOverflow = ($event.target as HTMLSelectElement).value">
+                <option v-for="opt in concurrencyOverflowOptions" :key="opt.value" :value="opt.value" :title="opt.desc">{{ opt.label }}</option>
+              </select>
+            </div>
+            <div v-if="form.concurrencyOverflow !== 'failover'" class="form-field">
+              <span><label for="provider-concurrencyWaitSecondsText">{{ zh ? '排队等待秒数' : 'Queue timeout (s)' }}</label> <InfoTip :text="hint('concurrencyWaitSeconds')" /></span>
+              <BaseInput id="provider-concurrencyWaitSecondsText" v-model="form.concurrencyWaitSecondsText" type="number" :placeholder="waitTimeoutPlaceholder" />
+            </div>
+            <div class="form-field">
+              <span><label for="provider-concurrencyGroup">{{ zh ? '共享并发组' : 'Shared group' }}</label> <InfoTip :text="hint('concurrencyGroup')" /></span>
+              <BaseInput id="provider-concurrencyGroup" v-model="form.concurrencyGroup" :placeholder="placeholder('concurrencyGroup')" />
+            </div>
+          </template>
+        </div>
+        <ModelWhitelistEditor v-model="form.supportedModels" />
+        <ModelMappingEditor v-model="form.modelMapping" />
+        <div class="switch-list">
+          <div v-for="item in routingSwitches" :key="item.field" class="switch-row">
+            {{ zh && item.key === 'connectivityAutoBlacklist' ? '连通性自动拉黑' : label(item.key) }} <InfoTip :text="hint(item.key)" />
+            <label class="mac-switch sm">
+              <input v-model="form[item.field]" type="checkbox" :aria-label="label(item.key)" />
+              <span></span>
             </label>
           </div>
         </div>
-
-        <!-- 模型白名单与映射 -->
-        <div class="form-field">
-          <ModelWhitelistEditor v-model="form.supportedModels" />
-        </div>
-
-        <div class="form-field">
-          <ModelMappingEditor v-model="form.modelMapping" />
-        </div>
-
-        <!-- 可用性与拉黑策略开关组（统一对齐布局） -->
-        <div class="switch-card-group">
-          <!-- 可用性监控 -->
-          <div class="switch-card-row">
-            <div class="switch-label-col">
-              <span class="switch-title">{{ t('components.main.form.labels.availabilityMonitor') }}</span>
-              <span class="field-hint">{{ t('components.main.form.hints.availabilityMonitor') }}</span>
-            </div>
-            <div class="switch-inline">
-              <label class="mac-switch">
-                <input type="checkbox" v-model="form.availabilityMonitorEnabled" />
-                <span></span>
-              </label>
-              <span class="switch-text">
-                {{ form.availabilityMonitorEnabled ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-              </span>
-            </div>
-          </div>
-
-          <!-- 连通性自动拉黑 -->
-          <div v-if="form.availabilityMonitorEnabled" class="switch-card-row">
-            <div class="switch-label-col">
-              <span class="switch-title">{{ t('components.main.form.labels.connectivityAutoBlacklist') }}</span>
-              <span class="field-hint">{{ t('components.main.form.hints.connectivityAutoBlacklist') }}</span>
-            </div>
-            <div class="switch-inline">
-              <label class="mac-switch">
-                <input type="checkbox" v-model="form.connectivityAutoBlacklist" />
-                <span></span>
-              </label>
-              <span class="switch-text">
-                {{ form.connectivityAutoBlacklist ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-              </span>
-            </div>
-          </div>
-
-          <!-- 永不拉黑 -->
-          <div v-if="tabId !== 'others'" class="switch-card-row">
-            <div class="switch-label-col">
-              <span class="switch-title">{{ t('components.main.form.labels.neverBlacklist') }}</span>
-              <span class="field-hint">{{ t('components.main.form.hints.neverBlacklist') }}</span>
-            </div>
-            <div class="switch-inline">
-              <label class="mac-switch">
-                <input type="checkbox" v-model="form.neverBlacklist" />
-                <span></span>
-              </label>
-              <span class="switch-text">
-                {{ form.neverBlacklist ? t('components.main.form.switch.on') : t('components.main.form.switch.off') }}
-              </span>
-            </div>
-          </div>
-        </div>
       </div>
 
-      <!-- Tab 4: CLI 注入 -->
-      <div v-show="activeFormTab === 'cli'" class="tab-pane">
-        <template v-if="tabId !== 'gpt-image'">
-          <CLIConfigEditor
-            :platform="tabId as CLIPlatform"
-            v-model="form.cliConfig"
-            :provider-config="{
-              apiKey: form.apiKey,
-              baseUrl: form.apiUrl
-            }"
-          />
-        </template>
+      <div v-show="activeFormTab === 'protocol'" class="pane">
+        <div v-if="tabId === 'codex'" class="grid">
+          <div class="form-field">
+            <span><label for="provider-openAIEndpointMode">{{ label('openAIEndpointMode') }}</label> <InfoTip :text="hint('openAIEndpointMode')" /></span>
+            <select id="provider-openAIEndpointMode" v-model="form.openAIEndpointMode">
+              <option v-for="opt in openAiEndpointModeOptions" :key="opt.value" :value="opt.value" :title="opt.desc">{{ opt.label }}</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <span><label for="provider-dropResponsesFieldsText">{{ label('dropResponsesFields') }}</label> <InfoTip :text="hint('dropResponsesFields')" /></span>
+            <BaseInput id="provider-dropResponsesFieldsText" v-model="form.dropResponsesFieldsText" :placeholder="placeholder('dropResponsesFields')" />
+          </div>
+        </div>
+        <div v-if="tabId === 'gpt-image'" class="form-field">
+          <span><label for="provider-dropImageFieldsText">{{ label('dropImageFields') }}</label> <InfoTip :text="hint('dropImageFields')" /></span>
+          <BaseInput id="provider-dropImageFieldsText" v-model="form.dropImageFieldsText" :placeholder="placeholder('dropImageFields')" />
+        </div>
+        <div v-if="protocolSwitches.length" class="switch-list">
+          <div v-for="key in protocolSwitches" :key="key" class="switch-row">
+            {{ label(key) }} <InfoTip :text="key === 'fixFunctionCallFragments' ? label('fixFunctionCallFragmentsHint') : hint(key)" />
+            <label class="mac-switch sm">
+              <input v-model="form[key]" type="checkbox" :aria-label="label(key)" />
+              <span></span>
+            </label>
+          </div>
+        </div>
+        <p v-else>{{ zh ? '此平台无需额外的协议兼容配置。' : 'No additional compatibility settings for this platform.' }}</p>
       </div>
-
-      <!-- 底部动作条 -->
-      <footer class="form-actions">
-        <BaseButton variant="outline" type="button" @click="emit('close')">
-          {{ t('components.main.form.actions.cancel') }}
-        </BaseButton>
-        <BaseButton type="submit">
-          {{ t('components.main.form.actions.save') }}
-        </BaseButton>
-        <!-- 保存并应用：仅在编辑模式、非代理模式、非 others/gpt-image 平台时显示 -->
-        <BaseButton
-          v-if="editingId && tabId !== 'others' && tabId !== 'gpt-image' && !activeProxyState"
-          type="button"
-          variant="primary"
-          @click="emit('submit-and-apply')"
-        >
-          {{ t('components.main.form.actions.saveAndApply') }}
-        </BaseButton>
-      </footer>
     </form>
+    <template #footer>
+      <BaseButton variant="outline" @click="emit('close')">{{ t('components.main.form.actions.cancel') }}</BaseButton>
+      <BaseButton type="submit" form="provider-edit-form">{{ t('components.main.form.actions.save') }}</BaseButton>
+    </template>
   </BaseModal>
 </template>
 
 <style scoped>
-.modal-tabs {
-  display: flex;
-  gap: 6px;
-  border-bottom: 1px solid var(--mac-border);
-  padding-bottom: 10px;
-  margin-bottom: 16px;
-  overflow-x: auto;
-}
-
-.modal-tab-btn {
-  border: none;
+.modal-tabs { display: flex; gap: 4px; margin-bottom: 12px; }
+.modal-tabs button, .secret button {
+  font-size: 12px;
+  color: var(--mac-text-secondary);
   background: transparent;
-  color: var(--mac-text-secondary);
-  font-size: 0.88rem;
-  font-weight: 500;
-  padding: 6px 14px;
-  border-radius: 8px;
+  border: 0;
+  border-radius: var(--control-radius);
+  padding: 6px 10px;
   cursor: pointer;
-  transition: all 0.15s ease;
-  white-space: nowrap;
 }
-
-.modal-tab-btn:hover {
-  background: rgba(15, 23, 42, 0.05);
-  color: var(--mac-text);
-}
-
-:global(.dark) .modal-tab-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-}
-
-.modal-tab-btn.active {
-  background: var(--mac-accent);
-  color: #fff;
-  font-weight: 600;
-}
-
-.tab-pane {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-  min-height: 280px;
-}
-
-/* 开关组对齐卡片样式 */
-.switch-card-group {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin-top: 4px;
-}
-
-.switch-card-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 12px 14px;
-  background: var(--mac-surface-strong);
-  border: 1px solid var(--mac-border);
-  border-radius: 10px;
-  transition: all 0.15s ease;
-}
-
-.switch-card-row:hover {
-  border-color: rgba(10, 132, 255, 0.4);
-}
-
-.switch-label-col {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  flex: 1;
-}
-
-.switch-title {
-  font-size: 0.88rem;
-  font-weight: 500;
-  color: var(--mac-text);
-}
-
-.switch-inline {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.switch-text {
-  min-width: 32px;
-  font-size: 0.85rem;
-  color: var(--mac-text-secondary);
-}
-.concurrency-config-box {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 12px;
-  border: 1px solid var(--mac-border);
-  background: rgba(148, 163, 184, 0.05);
-}
-
-.concurrency-config-box.dark {
-  background: rgba(15, 23, 42, 0.35);
-}
-
-.concurrency-subfields {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--mac-border);
+.modal-tabs button:hover { background: var(--mac-divider); }
+.modal-tabs button[aria-pressed="true"] { background: var(--mac-accent); color: white; }
+.pane, .grid { display: grid; gap: 10px 12px; grid-template-columns: minmax(0, 1fr); font-size: 13px; }
+.grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.name-row { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); align-items: end; }
+.concurrency { grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr)); }
+.form-field > span, .auth, .switch-row { display: flex; gap: 5px; align-items: center; }
+.form-field > span { min-height: 18px; }
+select, .auth input { min-width: 0; width: 100%; text-overflow: ellipsis; }
+.auth select:not(:only-child) { width: 40%; flex-shrink: 0; }
+.secret { position: relative; }
+.secret input { padding-right: 58px; }
+.secret button { position: absolute; right: 1px; top: 1px; height: 30px; color: var(--mac-accent); }
+.switch-list, .enabled { border: 1px solid var(--mac-border); border-radius: var(--control-radius); }
+.switch-row { min-height: 40px; padding: 0 10px; }
+.switch-row + .switch-row, details { border-top: 1px solid var(--mac-divider); }
+.switch-row .mac-switch { margin-left: auto; flex-shrink: 0; }
+.enabled { box-sizing: border-box; min-height: var(--control-height); }
+summary { cursor: pointer; padding: 9px 0 0; font-weight: 500; }
+details[open] summary { margin-bottom: 8px; }
+.icon-select-options { bottom: 100%; margin: 0 0 4px; }
+@media (max-width: 560px) {
+  .grid { grid-template-columns: minmax(0, 1fr); }
+  .concurrency { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .modal-tabs button { flex: 1; padding-inline: 3px; }
 }
 </style>

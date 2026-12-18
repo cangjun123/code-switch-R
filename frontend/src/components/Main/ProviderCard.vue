@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import ProviderInfoPanel from './ProviderInfoPanel.vue'
 import type { ProviderInfoRef } from '../../services/providerInfo'
 import { useI18n } from 'vue-i18n'
@@ -29,10 +29,10 @@ const props = defineProps<{
   infoRevision: number
   card: AutomationCard
   activeTab: ProviderTab
-  activeProxyState: boolean
+  activeProxyState?: boolean
   isLastUsed: boolean
   isHighlighted: boolean
-  isDirectApplied: boolean
+  isDirectApplied?: boolean
   isDragging: boolean
   blacklistStatus: BlacklistStatus | null
   stats: ProviderStatDisplay
@@ -40,10 +40,8 @@ const props = defineProps<{
   connectivityIndicatorClass: string
   connectivityTooltip: string
   showModelTraceButton: boolean
-  // 鹈鹕测试额外支持 Gemini（模型真伪检测的指纹库不含 Gemini）
   showPelicanTestButton?: boolean
   supportsDedicatedKey: boolean
-  // Masked dedicated key, or empty when none has been created yet.
   dedicatedKey: string
 }>()
 
@@ -62,17 +60,111 @@ const emit = defineEmits<{
   (e: 'unblock', name: string): void
   (e: 'reset-level', name: string): void
   (e: 'open-official-site', url: string): void
+  (e: 'view-logs', card: AutomationCard): void
 }>()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
+const isZh = computed(() => String(locale.value).toLowerCase().startsWith('zh'))
+
+// Drag-by-handle protection
+const dragArmed = ref(false)
+const armDrag = () => {
+  dragArmed.value = true
+}
+const disarmDrag = () => {
+  dragArmed.value = false
+}
+const onCardDragStart = (event: DragEvent) => {
+  if (!dragArmed.value) {
+    event.preventDefault()
+    return
+  }
+  emit('dragstart', props.card.id, event)
+}
+const onCardDragEnd = () => {
+  dragArmed.value = false
+  emit('dragend')
+}
+
+// More menu (Teleported so never clipped)
+const menuOpen = ref(false)
+const menuTriggerRef = ref<HTMLButtonElement | null>(null)
+const menuPanelRef = ref<HTMLDivElement | null>(null)
+const menuPos = ref({ top: 0, left: 0 })
+
+const updateMenuPos = () => {
+  const btn = menuTriggerRef.value
+  if (!btn) return
+  const rect = btn.getBoundingClientRect()
+  const panelW = menuPanelRef.value?.offsetWidth || 180
+  const panelH = menuPanelRef.value?.offsetHeight || 220
+  let left = rect.right - panelW
+  left = Math.max(10, Math.min(left, window.innerWidth - panelW - 10))
+  let top = rect.bottom + 6
+  if (top + panelH > window.innerHeight - 10 && rect.top - panelH - 6 > 10) {
+    top = rect.top - panelH - 6
+  }
+  menuPos.value = { top, left }
+}
+
+const toggleMenu = async () => {
+  menuOpen.value = !menuOpen.value
+  if (menuOpen.value) {
+    await nextTick()
+    updateMenuPos()
+  }
+}
+
+const closeMenu = () => {
+  menuOpen.value = false
+}
+
+const runMenuAction = (fn: () => void) => {
+  closeMenu()
+  fn()
+}
+
+const handleOutsidePointer = (event: MouseEvent) => {
+  if (!menuOpen.value) return
+  const target = event.target as Node | null
+  if (target && (menuTriggerRef.value?.contains(target) || menuPanelRef.value?.contains(target))) {
+    return
+  }
+  closeMenu()
+}
+
+const handleEscape = (event: KeyboardEvent) => {
+  if (event.key === 'Escape' && menuOpen.value) {
+    closeMenu()
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pointerdown', handleOutsidePointer, true)
+  window.addEventListener('keydown', handleEscape)
+}
+
+onBeforeUnmount(() => {
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('pointerdown', handleOutsidePointer, true)
+    window.removeEventListener('keydown', handleEscape)
+  }
+})
+
+const hasUpstreamInfo = computed(() =>
+  ['sub2api', 'newapi', 'cliproxyapi', 'deepseek'].includes(props.card.upstreamInfo?.type || ''),
+)
 
 const concurrencyBadgeTooltip = computed(() => {
   const limit = props.card.maxConcurrency || 0
   if (limit <= 0) return ''
   const mode = props.card.concurrencyOverflow || 'wait'
-  const waitSec = props.card.concurrencyWaitSeconds && props.card.concurrencyWaitSeconds > 0
-    ? props.card.concurrencyWaitSeconds
-    : (mode === 'wait_failover' ? 15 : 60)
+  const waitSec =
+    props.card.concurrencyWaitSeconds && props.card.concurrencyWaitSeconds > 0
+      ? props.card.concurrencyWaitSeconds
+      : mode === 'wait_failover'
+        ? 15
+        : 60
   let strategyText = t('components.main.concurrency.waitTooltip', { seconds: waitSec })
   if (mode === 'wait_failover') {
     strategyText = t('components.main.concurrency.waitFailoverTooltip', { seconds: waitSec })
@@ -126,22 +218,29 @@ const showBlBadge = computed(() => {
   <article
     :class="[
       'automation-card',
-      { 'has-upstream-info': ['sub2api', 'newapi', 'cliproxyapi', 'deepseek'].includes(card.upstreamInfo?.type || '') },
+      { 'has-upstream-info': hasUpstreamInfo },
+      { 'is-disabled': !card.enabled },
       { dragging: isDragging },
       { 'is-last-used': isLastUsed },
-      { 'is-highlighted': isHighlighted }
+      { 'is-highlighted': isHighlighted },
     ]"
-    draggable="true"
-    @dragstart="emit('dragstart', card.id, $event)"
-    @dragend="emit('dragend')"
+    :draggable="dragArmed"
+    @dragstart="onCardDragStart"
+    @dragend="onCardDragEnd"
     @drop="emit('drop', card.id)"
   >
-    <!-- 正在使用标签 -->
-    <span v-if="isLastUsed" class="last-used-badge">
-      ✓ {{ t('components.main.providers.lastUsed') }}
-    </span>
-
     <div class="card-leading">
+      <!-- Drag Handle (only handle initiates drag, preventing accidental drags on text selection) -->
+      <span
+        class="drag-handle"
+        :title="isZh ? '拖拽调整同级顺序' : 'Drag to reorder'"
+        @mousedown="armDrag"
+        @mouseup="disarmDrag"
+        @mouseleave="disarmDrag"
+      >
+        ⋮⋮
+      </span>
+
       <div class="card-icon" :style="{ backgroundColor: card.tint, color: card.accent }">
         <span v-if="!iconSvg(card.icon)" class="icon-fallback">
           {{ vendorInitials(card.name) }}
@@ -150,18 +249,14 @@ const showBlBadge = computed(() => {
       </div>
 
       <div class="card-text">
+        <!-- Line 1: Name + Status Badges -->
         <div class="card-title-row">
           <p class="card-title">{{ card.name }}</p>
 
-          <!-- 直连正在使用徽章 -->
-          <span
-            v-if="isDirectApplied && !activeProxyState"
-            class="current-use-badge"
-          >
-            {{ t('components.main.directApply.currentBadge') }}
+          <span v-if="card.level" class="level-badge scheduling-level" :class="`level-${card.level}`">
+            L{{ card.level }}
           </span>
 
-          <!-- 连通性指示器 -->
           <span
             v-if="card.availabilityMonitorEnabled"
             class="connectivity-dot"
@@ -169,642 +264,591 @@ const showBlBadge = computed(() => {
             :title="connectivityTooltip"
           ></span>
 
-          <!-- 调度等级徽章 -->
-          <span v-if="card.level" class="level-badge scheduling-level" :class="`level-${card.level}`">
-            L{{ card.level }}
-          </span>
-
-          <!-- 黑名单等级徽章：仅在等级大于0时显示，避免BL0视觉噪音 -->
           <span
             v-if="showBlBadge"
-            :class="[
-              'blacklist-level-badge',
-              `bl-level-${blacklistStatus!.blacklistLevel}`,
-              { dark: resolvedTheme === 'dark' }
-            ]"
+            :class="['blacklist-level-badge', `bl-level-${blacklistStatus!.blacklistLevel}`]"
             :title="t('components.main.blacklist.levelTitle', { level: blacklistStatus!.blacklistLevel })"
           >
             BL{{ blacklistStatus!.blacklistLevel }}
           </span>
 
-          <!-- 永不拉黑徽章 -->
           <span
             v-if="card.neverBlacklist"
             class="never-blacklist-badge"
-            :class="{ dark: resolvedTheme === 'dark' }"
             :title="t('components.main.blacklist.neverBlacklistHint')"
           >
             🛡️
           </span>
 
-          <!-- 并发上限徽章 -->
           <span
             v-if="card.maxConcurrency && card.maxConcurrency > 0"
             class="concurrency-limit-badge"
-            :class="{ dark: resolvedTheme === 'dark' }"
             :title="concurrencyBadgeTooltip"
           >
             {{ t('components.main.concurrency.badge', { limit: card.maxConcurrency }) }}
           </span>
 
-          <!-- 官网链接 -->
-          <button
-            v-if="card.officialSite"
-            class="card-site"
-            type="button"
-            @click.stop="emit('open-official-site', card.officialSite)"
-          >
-            {{ formatOfficialSite(card.officialSite) }}
-          </button>
+          <span v-if="isLastUsed" class="last-used-inline">
+            ✓ {{ isZh ? '最近使用' : t('components.main.providers.lastUsed') }}
+          </span>
         </div>
 
-        <ProviderInfoPanel v-if="['sub2api', 'newapi', 'cliproxyapi', 'deepseek'].includes(card.upstreamInfo?.type || '')" :card="card" :provider-ref="infoRef" :revision="infoRevision" :theme="resolvedTheme" />
+        <!-- Line 2: Compact Tabular Metrics + Inline Upstream Summary -->
+        <div class="card-metrics-row">
+          <p class="card-metrics">
+            <template v-if="stats.state !== 'ready'">
+              {{ stats.message }}
+            </template>
+            <template v-else>
+              <span
+                v-if="stats.successRateLabel"
+                class="card-success-rate"
+                :class="stats.successRateClass"
+              >
+                {{ stats.successRateLabel }}
+              </span>
+              <span class="card-metric-separator" aria-hidden="true">·</span>
+              <span>{{ stats.requests }}</span>
+              <span class="card-metric-separator" aria-hidden="true">·</span>
+              <span>{{ stats.tokens }}</span>
+              <span class="card-metric-separator" aria-hidden="true">·</span>
+              <span>{{ stats.cost }}</span>
+            </template>
+          </p>
 
-        <!-- 卡片运行指标 -->
-        <p class="card-metrics">
-          <template v-if="stats.state !== 'ready'">
-            {{ stats.message }}
+          <template v-if="hasUpstreamInfo">
+            <span class="card-metric-separator" aria-hidden="true">·</span>
+            <ProviderInfoPanel
+              :card="card"
+              :provider-ref="infoRef"
+              :revision="infoRevision"
+              :theme="resolvedTheme"
+            />
           </template>
-          <template v-else>
-            <span
-              v-if="stats.successRateLabel"
-              class="card-success-rate"
-              :class="stats.successRateClass"
-            >
-              {{ stats.successRateLabel }}
-            </span>
-            <span class="card-metric-separator" aria-hidden="true">·</span>
-            <span>{{ stats.requests }}</span>
-            <span class="card-metric-separator" aria-hidden="true">·</span>
-            <span>{{ stats.tokens }}</span>
-            <span class="card-metric-separator" aria-hidden="true">·</span>
-            <span>{{ stats.cost }}</span>
-          </template>
-        </p>
 
-        <!-- 黑名单横幅 -->
-        <div
-          v-if="blacklistStatus?.isBlacklisted"
-          :class="['blacklist-banner', { dark: resolvedTheme === 'dark' }]"
-        >
-          <div class="blacklist-info">
-            <span class="blacklist-icon">⛔</span>
-            <span
-              v-if="blacklistStatus.blacklistLevel > 0"
-              :class="['level-badge', `level-${blacklistStatus.blacklistLevel}`, { dark: resolvedTheme === 'dark' }]"
-            >
-              L{{ blacklistStatus.blacklistLevel }}
-            </span>
-            <span class="blacklist-text">
-              {{ t('components.main.blacklist.blocked') }} |
-              {{ t('components.main.blacklist.remaining') }}:
-              {{ formatBlacklistCountdown(blacklistStatus.remainingSeconds) }}
-            </span>
-          </div>
-          <div class="blacklist-actions">
+          <!-- Compact Degraded Level Reset Strip -->
+          <span
+            v-if="!blacklistStatus?.isBlacklisted && blacklistStatus && blacklistStatus.blacklistLevel > 0"
+            class="degraded-inline-tag"
+          >
+            · {{ t('components.main.blacklist.levelHint') }}
             <button
-              class="unblock-btn primary"
+              class="reset-level-mini"
               type="button"
-              @click.stop="emit('unblock', card.name)"
+              :title="t('components.main.blacklist.resetLevelHint')"
+              @click.stop="emit('reset-level', card.name)"
+            >
+              ✕
+            </button>
+          </span>
+        </div>
+
+        <!-- Compact Single-Row Blacklist Strip (only when blocked) -->
+        <div v-if="blacklistStatus?.isBlacklisted" class="blacklist-strip">
+          <span class="blacklist-strip-text">
+            ⛔ {{ t('components.main.blacklist.blocked') }} ·
+            {{ t('components.main.blacklist.remaining') }} {{ formatBlacklistCountdown(blacklistStatus.remainingSeconds) }}
+          </span>
+          <div class="blacklist-strip-actions">
+            <button
+              class="unblock-mini primary"
+              type="button"
               :title="t('components.main.blacklist.unblockAndResetHint')"
+              @click.stop="emit('unblock', card.name)"
             >
               {{ t('components.main.blacklist.unblockAndReset') }}
             </button>
             <button
-              class="unblock-btn secondary"
+              class="unblock-mini"
               type="button"
-              @click.stop="emit('reset-level', card.name)"
               :title="t('components.main.blacklist.resetLevelHint')"
+              @click.stop="emit('reset-level', card.name)"
             >
               {{ t('components.main.blacklist.resetLevel') }}
             </button>
           </div>
         </div>
-
-        <!-- 等级徽章（未拉黑但有降级） -->
-        <div
-          v-else-if="blacklistStatus && blacklistStatus.blacklistLevel > 0"
-          class="level-badge-standalone"
-        >
-          <span
-            :class="['level-badge', `level-${blacklistStatus.blacklistLevel}`, { dark: resolvedTheme === 'dark' }]"
-          >
-            L{{ blacklistStatus.blacklistLevel }}
-          </span>
-          <span class="level-hint">{{ t('components.main.blacklist.levelHint') }}</span>
-          <button
-            class="reset-level-mini"
-            type="button"
-            @click.stop="emit('reset-level', card.name)"
-            :title="t('components.main.blacklist.resetLevelHint')"
-          >
-            ✕
-          </button>
-        </div>
       </div>
     </div>
 
-    <!-- 卡片操作区 -->
+    <!-- Clean Right Action Cluster: Max 4 controls [Switch] [Edit] [Key (if exists)] [⋯ More] -->
     <div class="card-actions">
-      <!-- 主启用开关 -->
       <label class="mac-switch sm" :title="t('components.main.form.labels.enabled')">
         <input type="checkbox" v-model="card.enabled" @change="emit('toggle-enabled', card)" />
         <span></span>
       </label>
 
-      <!-- 直连应用按钮 -->
       <button
-        v-if="activeTab !== 'others' && activeTab !== 'gpt-image'"
-        class="ghost-icon direct-apply-btn"
-        :class="{ 'is-active': isDirectApplied && !activeProxyState }"
-        :disabled="activeProxyState"
-        :data-tooltip="activeProxyState ? t('components.main.directApply.proxyEnabled') : (isDirectApplied ? t('components.main.directApply.inUse') : t('components.main.directApply.title'))"
-        @click.stop="!isDirectApplied && emit('direct-apply', card)"
-      >
-        <span v-if="isDirectApplied && !activeProxyState" class="apply-text">{{ t('components.main.directApply.inUse') }}</span>
-        <svg v-else viewBox="0 0 24 24" aria-hidden="true" class="lightning-icon">
-          <path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z" stroke="currentColor" stroke-width="1.5" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
-        </svg>
-      </button>
-
-      <!-- 编辑配置按钮 -->
-      <button
+        type="button"
         class="ghost-icon"
         :data-tooltip="t('components.main.form.editTitle')"
         @click="emit('configure', card)"
       >
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path
-            d="M11.983 2.25a1.125 1.125 0 011.077.81l.563 2.101a7.482 7.482 0 012.326 1.343l2.08-.621a1.125 1.125 0 011.356.651l1.313 3.207a1.125 1.125 0 01-.442 1.339l-1.86 1.205a7.418 7.418 0 010 2.686l1.86 1.205a1.125 1.125 0 01.442 1.339l-1.313 3.207a1.125 1.125 0 01-1.356.651l-2.08-.621a7.482 7.482 0 01-2.326 1.343l-.563 2.101a1.125 1.125 0 01-1.077.81h-2.634a1.125 1.125 0 01-1.077-.81l-.563-2.101a7.482 7.482 0 01-2.326-1.343l-2.08.621a1.125 1.125 0 01-1.356-.651l-1.313-3.207a1.125 1.125 0 01.442-1.339l1.86-1.205a7.418 7.418 0 010-2.686l-1.86-1.205a1.125 1.125 0 01-.442-1.339l1.313-3.207a1.125 1.125 0 011.356-.651l2.08.621a7.482 7.482 0 012.326-1.343l.563-2.101a1.125 1.125 0 011.077-.81h2.634z"
+            d="M11.983 2.25a1.125 1.125 0 0 1 1.077.81l.563 2.101a7.482 7.482 0 0 1 2.326 1.343l2.08-.621a1.125 1.125 0 0 1 1.356.651l1.313 3.207a1.125 1.125 0 0 1-.442 1.339l-1.86 1.205a7.418 7.418 0 0 1 0 2.686l1.86 1.205a1.125 1.125 0 0 1 .442 1.339l-1.313 3.207a1.125 1.125 0 0 1-1.356.651l-2.08-.621a7.482 7.482 0 0 1-2.326 1.343l-.563 2.101a1.125 1.125 0 0 1-1.077.81h-2.634a1.125 1.125 0 0 1-1.077-.81l-.563-2.101a7.482 7.482 0 0 1-2.326-1.343l-2.08.621a1.125 1.125 0 0 1-1.356-.651l-1.313-3.207a1.125 1.125 0 0 1 .442-1.339l1.86-1.205a7.418 7.418 0 0 1 0-2.686l-1.86-1.205a1.125 1.125 0 0 1-.442-1.339l1.313-3.207a1.125 1.125 0 0 1 1.356-.651l2.08.621a7.482 7.482 0 0 1 2.326-1.343l.563-2.101a1.125 1.125 0 0 1 1.077-.81h2.634z"
             fill="none"
             stroke="currentColor"
-            stroke-width="1.5"
+            stroke-width="1.6"
             stroke-linecap="round"
             stroke-linejoin="round"
           />
-          <path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+          <path d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0z" fill="none" stroke="currentColor" stroke-width="1.6" />
         </svg>
       </button>
 
-      <!-- 模型真伪检测按钮 -->
+      <!-- Show 1-click Copy Key button directly ONLY when a dedicated key already exists -->
       <button
-        v-if="showPelicanTestButton ?? showModelTraceButton"
-        class="ghost-icon"
+        v-if="supportsDedicatedKey && dedicatedKey"
         type="button"
-        :aria-label="t('components.main.pelicanTest.title')"
-        :data-tooltip="t('components.main.pelicanTest.title')"
-        @click.stop="emit('open-pelican-test', card)"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="5" cy="17" r="3" />
-          <circle cx="19" cy="17" r="3" />
-          <path d="m5 17 5-8 4 8H5l10-6 4 6M8 9h4m2-4h3l-2 6" />
-        </svg>
-      </button>
-      <button
-        v-if="showModelTraceButton"
-        class="ghost-icon"
-        :data-tooltip="t('components.main.modelTrace.tooltip')"
-        @click.stop="emit('open-model-trace', card)"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M12 3l7 3v5c0 4.6-3 8.4-7 9.5C8 19.4 5 15.6 5 11V6l7-3z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-          <path
-            d="M9 11.5l2 2 4-4"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
-
-      <!-- 专属 Key 按钮：按需生成仅能访问此供应商的 relay key 并复制 -->
-      <button
-        v-if="supportsDedicatedKey"
-        class="ghost-icon"
-        :class="{ 'has-dedicated-key': !!dedicatedKey }"
-        type="button"
-        :aria-label="dedicatedKey ? t('components.main.dedicatedKey.copy', { masked: dedicatedKey }) : t('components.main.dedicatedKey.create')"
-        :data-tooltip="dedicatedKey ? t('components.main.dedicatedKey.copy', { masked: dedicatedKey }) : t('components.main.dedicatedKey.create')"
+        class="ghost-icon has-dedicated-key"
+        :data-tooltip="t('components.main.dedicatedKey.copy', { masked: dedicatedKey })"
         @click.stop="emit('copy-dedicated-key', card)"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="8" cy="15" r="4" />
           <path d="M10.85 12.15 19 4m-3 3 2 2m-4-1 2 2" />
         </svg>
       </button>
 
-      <!-- 复制按钮 -->
+      <!-- More Actions Dropdown Button -->
       <button
+        ref="menuTriggerRef"
+        type="button"
         class="ghost-icon"
-        :data-tooltip="t('components.main.controls.duplicate')"
-        @click="emit('duplicate', card)"
+        :aria-expanded="menuOpen"
+        :title="isZh ? '更多操作' : 'More actions'"
+        @click.stop="toggleMenu"
       >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <circle cx="5.5" cy="12" r="1.75" />
+          <circle cx="12" cy="12" r="1.75" />
+          <circle cx="18.5" cy="12" r="1.75" />
         </svg>
       </button>
 
-      <!-- 删除按钮 -->
-      <button
-        class="ghost-icon danger-icon"
-        :data-tooltip="t('components.main.form.actions.delete')"
-        @click="emit('remove', card)"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M9 3h6m-7 4h8m-6 0v11m4-11v11M5 7h14l-.867 12.138A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.862L5 7z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
+      <Teleport to="body">
+        <div
+          v-if="menuOpen"
+          ref="menuPanelRef"
+          class="card-more-menu"
+          role="menu"
+          :style="{ top: `${menuPos.top}px`, left: `${menuPos.left}px` }"
+        >
+          <button
+            v-if="supportsDedicatedKey"
+            type="button"
+            class="menu-item"
+            role="menuitem"
+            @click="runMenuAction(() => emit('copy-dedicated-key', card))"
+          >
+            <span>🔑</span>
+            <span>{{ dedicatedKey ? (isZh ? '复制专属 Key' : 'Copy Dedicated Key') : t('components.main.dedicatedKey.create') }}</span>
+          </button>
+
+          <button
+            v-if="showModelTraceButton"
+            type="button"
+            class="menu-item"
+            role="menuitem"
+            @click="runMenuAction(() => emit('open-model-trace', card))"
+          >
+            <span>🛡️</span>
+            <span>{{ t('components.main.modelTrace.tooltip') }}</span>
+          </button>
+
+          <button
+            v-if="showPelicanTestButton ?? showModelTraceButton"
+            type="button"
+            class="menu-item"
+            role="menuitem"
+            @click="runMenuAction(() => emit('open-pelican-test', card))"
+          >
+            <span>🚲</span>
+            <span>{{ t('components.main.pelicanTest.title') }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="menu-item"
+            role="menuitem"
+            @click="runMenuAction(() => emit('view-logs', card))"
+          >
+            <span>📊</span>
+            <span>{{ isZh ? '查看该渠道日志' : 'View Provider Logs' }}</span>
+          </button>
+
+          <button
+            v-if="card.officialSite"
+            type="button"
+            class="menu-item"
+            role="menuitem"
+            @click="runMenuAction(() => emit('open-official-site', card.officialSite))"
+          >
+            <span>🌐</span>
+            <span class="truncate">{{ formatOfficialSite(card.officialSite) }}</span>
+          </button>
+
+          <div class="menu-divider"></div>
+
+          <button
+            type="button"
+            class="menu-item"
+            role="menuitem"
+            @click="runMenuAction(() => emit('duplicate', card))"
+          >
+            <span>📋</span>
+            <span>{{ t('components.main.controls.duplicate') }}</span>
+          </button>
+
+          <button
+            type="button"
+            class="menu-item danger"
+            role="menuitem"
+            @click="runMenuAction(() => emit('remove', card))"
+          >
+            <span>🗑️</span>
+            <span>{{ t('components.main.form.actions.delete') }}</span>
+          </button>
+        </div>
+      </Teleport>
     </div>
   </article>
 </template>
 
 <style scoped>
-.ghost-icon.has-dedicated-key { color: var(--mac-accent, #0a84ff); }
-.has-upstream-info .card-leading { min-width: 0; }
-.has-upstream-info .card-text { flex: 1; min-width: 0; }
-.has-upstream-info .card-icon { flex-shrink: 0; }
-
-.automation-card.is-last-used {
-  position: relative;
-  border: 2px solid rgb(16, 185, 129);
-  box-shadow: 0 0 8px rgba(16, 185, 129, 0.3);
+.automation-card.is-disabled {
+  opacity: 0.68;
 }
 
-.last-used-badge {
-  position: absolute;
-  top: -10px;
-  right: 12px;
-  background: rgb(16, 185, 129);
-  color: white;
-  font-size: 10px;
-  font-weight: 600;
-  padding: 2px 8px;
-  border-radius: 4px;
-  z-index: 1;
+.automation-card.is-last-used {
+  border-color: rgba(16, 185, 129, 0.55);
+}
+
+html.dark .automation-card.is-last-used {
+  border-color: rgba(52, 211, 153, 0.45);
 }
 
 .automation-card.is-highlighted {
-  animation: highlight-pulse 0.6s ease-in-out 3;
+  animation: highlight-pulse 0.6s ease-in-out 2;
   border-color: rgb(245, 158, 11);
-  box-shadow: 0 0 12px rgba(245, 158, 11, 0.5);
 }
 
 @keyframes highlight-pulse {
-  0%, 100% {
-    box-shadow: 0 0 8px rgba(245, 158, 11, 0.3);
-  }
-  50% {
-    box-shadow: 0 0 20px rgba(245, 158, 11, 0.7);
-  }
+  0%, 100% { box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25); }
+  50% { box-shadow: 0 0 12px rgba(245, 158, 11, 0.55); }
 }
 
-:global(.dark) .automation-card.is-last-used {
-  border-color: rgb(52, 211, 153);
-  box-shadow: 0 0 8px rgba(52, 211, 153, 0.3);
+.drag-handle {
+  color: var(--mac-text-secondary);
+  opacity: 0.45;
+  font-size: 12px;
+  line-height: 1;
+  letter-spacing: -1px;
+  cursor: grab;
+  user-select: none;
+  padding: 4px 2px;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
 }
 
-:global(.dark) .last-used-badge {
-  background: rgb(52, 211, 153);
-  color: rgb(6, 78, 59);
+.drag-handle:hover {
+  opacity: 0.95;
+  color: var(--mac-text);
 }
 
-:global(.dark) .automation-card.is-highlighted {
-  border-color: rgb(251, 191, 36);
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.5);
+.drag-handle:active {
+  cursor: grabbing;
+}
+
+.card-text {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--mac-text);
+  line-height: 1.3;
+}
+
+/* Fixed Connectivity Dot (moved into ProviderCard scoped CSS) */
+.connectivity-dot {
+  display: inline-block;
+  width: 7.5px;
+  height: 7.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.connectivity-green {
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+
+.connectivity-yellow {
+  background: #f59e0b;
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.2);
+}
+
+.connectivity-red {
+  background: #ef4444;
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.2);
+}
+
+.connectivity-gray {
+  background: #94a3b8;
 }
 
 .level-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 32px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 8px;
+  min-width: 24px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   line-height: 1;
-  letter-spacing: 0.03em;
-  text-align: center;
-  transition: all 0.2s ease;
-}
-
-.card-title-row .level-badge {
-  margin-left: 8px;
-}
-
-.card-title-row .blacklist-level-badge {
-  margin-left: 4px;
-}
-
-.never-blacklist-badge {
-  margin-left: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 22px;
-  height: 22px;
-  border-radius: 8px;
-  font-size: 12px;
-  line-height: 1;
-  background: rgba(59, 130, 246, 0.12);
-}
-
-.never-blacklist-badge.dark {
-  background: rgba(59, 130, 246, 0.22);
-}
-
-.concurrency-limit-badge {
-  margin-left: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 8px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  background: rgba(99, 102, 241, 0.12);
-  color: rgb(79, 70, 229);
-  white-space: nowrap;
-}
-
-.concurrency-limit-badge.dark {
-  background: rgba(99, 102, 241, 0.24);
-  color: rgb(165, 180, 252);
-}
-
-.level-badge.level-1 {
-  background: rgba(16, 185, 129, 0.12);
-  color: rgb(5, 150, 105);
-}
-
-.level-badge.level-2 {
-  background: rgba(34, 197, 94, 0.12);
-  color: rgb(22, 163, 74);
-}
-
-.level-badge.level-3 {
-  background: rgba(132, 204, 22, 0.12);
-  color: rgb(101, 163, 13);
-}
-
-.level-badge.level-4 {
-  background: rgba(234, 179, 8, 0.12);
-  color: rgb(161, 98, 7);
-}
-
-.level-badge.level-5 {
-  background: rgba(245, 158, 11, 0.12);
-  color: rgb(180, 83, 9);
-}
-
-.level-badge.level-6 {
-  background: rgba(249, 115, 22, 0.12);
-  color: rgb(194, 65, 12);
-}
-
-.level-badge.level-7 {
-  background: rgba(239, 68, 68, 0.12);
-  color: rgb(185, 28, 28);
-}
-
-.level-badge.level-8 {
-  background: rgba(220, 38, 38, 0.12);
-  color: rgb(153, 27, 27);
-}
-
-.level-badge.level-9 {
-  background: rgba(190, 18, 60, 0.12);
-  color: rgb(159, 18, 57);
-}
-
-.level-badge.level-10 {
-  background: rgba(159, 18, 57, 0.12);
-  color: rgb(136, 19, 55);
 }
 
 .blacklist-level-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 32px;
-  height: 22px;
-  padding: 0 7px;
-  border-radius: 8px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-family: var(--font-mono);
   font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  letter-spacing: 0.03em;
-  text-align: center;
-  transition: all 0.2s ease;
-}
-
-.blacklist-level-badge.bl-level-0 {
-  background: rgba(107, 114, 128, 0.12);
-  color: rgb(75, 85, 99);
-}
-
-.blacklist-level-badge.bl-level-1 {
-  background: rgba(239, 68, 68, 0.12);
-  color: rgb(220, 38, 38);
-}
-
-.blacklist-level-badge.bl-level-2 {
-  background: rgba(220, 38, 38, 0.16);
-  color: rgb(185, 28, 28);
-}
-
-.blacklist-level-badge.bl-level-3 {
-  background: rgba(185, 28, 28, 0.2);
-  color: rgb(153, 27, 27);
-}
-
-.blacklist-level-badge.bl-level-4 {
-  background: rgba(153, 27, 27, 0.24);
-  color: rgb(127, 29, 29);
-}
-
-.blacklist-level-badge.bl-level-5 {
-  background: rgba(0, 0, 0, 0.15);
-  color: rgb(0, 0, 0);
-  border: 1px solid rgba(0, 0, 0, 0.2);
-}
-
-.card-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.danger-icon:hover {
-  color: #ef4444 !important;
-  background: rgba(239, 68, 68, 0.1) !important;
-}
-
-/* 黑名单横幅 (醒目的红色背景与警示边框) */
-.blacklist-banner {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 10px 12px;
-  margin-top: 10px;
-  background: rgba(239, 68, 68, 0.12);
-  border: 1px solid rgba(239, 68, 68, 0.3);
-  border-left: 4px solid #ef4444;
-  border-radius: 8px;
-  font-size: 13px;
+  font-weight: 700;
+  background: rgba(239, 68, 68, 0.14);
   color: #dc2626;
-  box-shadow: 0 2px 8px rgba(239, 68, 68, 0.08);
 }
 
-.blacklist-banner.dark,
-:global(.dark) .blacklist-banner {
-  background: rgba(239, 68, 68, 0.18);
-  border-color: rgba(239, 68, 68, 0.4);
-  border-left-color: #f87171;
-  color: #fca5a5;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+html.dark .blacklist-level-badge {
+  background: rgba(239, 68, 68, 0.22);
+  color: #f87171;
 }
 
-.blacklist-info {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.blacklist-icon {
-  font-size: 16px;
-  flex-shrink: 0;
-}
-
-.blacklist-text {
-  flex: 1;
-  font-weight: 600;
-  font-size: 12.5px;
-  line-height: 1.4;
-}
-
-.blacklist-actions {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.unblock-btn {
+.never-blacklist-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 5px 12px;
-  font-size: 12px;
-  font-weight: 600;
-  color: #fff;
-  border: none;
-  border-radius: 6px;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  line-height: 1;
+  height: 18px;
+  padding: 0 4px;
+  border-radius: 5px;
+  font-size: 11px;
+  background: rgba(59, 130, 246, 0.12);
 }
 
-.unblock-btn.primary {
-  background: #ef4444;
-  flex: 1;
-}
-
-.unblock-btn.primary:hover {
-  background: #dc2626;
-  box-shadow: 0 2px 6px rgba(220, 38, 38, 0.4);
-}
-
-.unblock-btn.secondary {
-  background: rgba(107, 114, 128, 0.9);
-  flex: 1;
-}
-
-.unblock-btn.secondary:hover {
-  background: rgba(75, 85, 99, 1);
-}
-
-:global(.dark) .unblock-btn.secondary {
-  background: rgba(255, 255, 255, 0.18);
-  color: #f3f4f6;
-}
-
-:global(.dark) .unblock-btn.secondary:hover {
-  background: rgba(255, 255, 255, 0.28);
-}
-
-.unblock-btn:active {
-  transform: scale(0.98);
-}
-
-/* 等级徽章（未拉黑但有降级） */
-.level-badge-standalone {
+.concurrency-limit-badge {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  padding: 4px 10px;
-  background: rgba(245, 158, 11, 0.1);
-  border: 1px solid rgba(245, 158, 11, 0.25);
-  border-radius: 6px;
-  font-size: 12px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(99, 102, 241, 0.12);
+  color: rgb(79, 70, 229);
+  white-space: nowrap;
 }
 
-:global(.dark) .level-badge-standalone {
-  background: rgba(245, 158, 11, 0.15);
-  border-color: rgba(245, 158, 11, 0.35);
+html.dark .concurrency-limit-badge {
+  background: rgba(99, 102, 241, 0.22);
+  color: rgb(165, 180, 252);
 }
 
-.level-hint {
+.last-used-inline {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+}
+
+html.dark .last-used-inline {
+  background: rgba(52, 211, 153, 0.16);
+  color: #34d399;
+}
+
+.card-metrics-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  min-width: 0;
+}
+
+.card-metrics {
+  margin: 0;
+  font-family: var(--font-mono);
   font-size: 12px;
-  font-weight: 500;
   color: var(--mac-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.card-metric-separator {
+  display: inline-block;
+  padding: 0 4px;
+  color: var(--mac-text-secondary);
+  opacity: 0.5;
+}
+
+.degraded-inline-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: #d97706;
+}
+
+html.dark .degraded-inline-tag {
+  color: #fbbf24;
 }
 
 .reset-level-mini {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
   border: none;
   background: transparent;
-  color: var(--mac-text-secondary);
+  color: inherit;
   cursor: pointer;
-  padding: 0;
-  font-size: 12px;
-  border-radius: 4px;
-  transition: all 0.15s;
+  padding: 0 2px;
+  font-size: 11px;
 }
 
-.reset-level-mini:hover {
+.blacklist-strip {
+  margin-top: 4px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid rgba(239, 68, 68, 0.26);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+  color: #dc2626;
+}
+
+html.dark .blacklist-strip {
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+
+.blacklist-strip-text {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.blacklist-strip-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.unblock-mini {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--mac-border);
+  background: var(--mac-surface);
+  color: var(--mac-text);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.unblock-mini.primary {
+  border-color: transparent;
+  background: #ef4444;
+  color: #fff;
+}
+
+.ghost-icon.has-dedicated-key {
+  color: var(--mac-accent);
+  background: color-mix(in srgb, var(--mac-accent) 12%, transparent);
+}
+
+/* Teleported More Menu */
+.card-more-menu {
+  position: fixed;
+  z-index: 3500;
+  min-width: 176px;
+  max-width: 220px;
+  padding: 4px;
+  border-radius: 9px;
+  background: var(--mac-surface);
+  border: 1px solid var(--mac-border);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+html.dark .card-more-menu {
+  background: #1e222c;
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+}
+
+.menu-item {
+  width: 100%;
+  height: 30px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--mac-text);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.menu-item:hover {
+  background: var(--mac-surface-hover);
+}
+
+.menu-item.danger {
   color: #ef4444;
-  background: rgba(239, 68, 68, 0.15);
+}
+
+.menu-item.danger:hover {
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.menu-divider {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--mac-divider);
+}
+
+.truncate {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 </style>

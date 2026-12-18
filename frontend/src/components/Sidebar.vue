@@ -1,28 +1,61 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted, watch } from 'vue'
+import { computed, ref, onMounted, onUnmounted } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { fetchCurrentVersion } from '../services/version'
+import { logoutAdmin, useAdminAuthState } from '../services/adminAuth'
+import { getCurrentTheme, setTheme } from '../utils/ThemeManager'
+import { showToast } from '../utils/toast'
 
 const router = useRouter()
 const route = useRoute()
 const { t } = useI18n()
+const authState = useAdminAuthState()
 
-// 移动端抽屉状态：≤768px 时侧边栏变为抽屉
 const isMobile = ref(false)
 const isMobileOpen = ref(false)
 let mobileMedia: MediaQueryList | null = null
 const onMediaChange = (e: MediaQueryListEvent) => {
   isMobile.value = e.matches
-  if (!e.matches) isMobileOpen.value = false // 切回桌面端时收起抽屉
+  if (!e.matches) isMobileOpen.value = false
 }
 const toggleMobile = () => {
   isMobileOpen.value = !isMobileOpen.value
 }
 
-// 动态版本号（从后端获取）
 const appVersion = ref('...')
+const isDark = ref(document.documentElement.classList.contains('dark'))
+const syncThemeFlag = () => {
+  isDark.value = document.documentElement.classList.contains('dark')
+}
+
+const toggleQuickTheme = () => {
+  const cur = getCurrentTheme()
+  const currentlyDark = document.documentElement.classList.contains('dark')
+  const next = cur === 'systemdefault' ? (currentlyDark ? 'light' : 'dark') : currentlyDark ? 'light' : 'dark'
+  setTheme(next)
+  syncThemeFlag()
+}
+
+const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed'
+const isCollapsed = ref(false)
+const showLabels = computed(() => !isCollapsed.value || isMobile.value)
+
+let themeObserver: MutationObserver | null = null
+
 onMounted(async () => {
+  const saved = localStorage.getItem(SIDEBAR_COLLAPSED_KEY)
+  if (saved !== null) {
+    isCollapsed.value = saved === 'true'
+  }
+  mobileMedia = window.matchMedia('(max-width: 768px)')
+  isMobile.value = mobileMedia.matches
+  mobileMedia.addEventListener('change', onMediaChange)
+
+  syncThemeFlag()
+  themeObserver = new MutationObserver(syncThemeFlag)
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['class'] })
+
   try {
     appVersion.value = await fetchCurrentVersion()
   } catch {
@@ -30,56 +63,10 @@ onMounted(async () => {
   }
 })
 
-// 侧边栏收起状态
-const SIDEBAR_COLLAPSED_KEY = 'sidebar-collapsed'
-const VISITED_PAGES_KEY = 'visited-pages'
-const isCollapsed = ref(false)
-const visitedPages = ref<Set<string>>(new Set())
-
-onMounted(() => {
-  // 加载侧边栏状态
-  const saved = localStorage.getItem(SIDEBAR_COLLAPSED_KEY)
-  if (saved !== null) {
-    isCollapsed.value = saved === 'true'
-  }
-  // 加载已访问页面
-  const visitedJson = localStorage.getItem(VISITED_PAGES_KEY)
-  if (visitedJson) {
-    try {
-      visitedPages.value = new Set(JSON.parse(visitedJson))
-    } catch {
-      visitedPages.value = new Set()
-    }
-  }
-  // 标记当前页面为已访问
-  markAsVisited(route.path)
-
-  // 注册移动端断点监听
-  mobileMedia = window.matchMedia('(max-width: 768px)')
-  isMobile.value = mobileMedia.matches
-  mobileMedia.addEventListener('change', onMediaChange)
-})
-
 onUnmounted(() => {
   mobileMedia?.removeEventListener('change', onMediaChange)
+  themeObserver?.disconnect()
 })
-
-// 监听路由变化，标记为已访问
-watch(() => route.path, (newPath) => {
-  markAsVisited(newPath)
-})
-
-function markAsVisited(path: string) {
-  if (!visitedPages.value.has(path)) {
-    visitedPages.value.add(path)
-    localStorage.setItem(VISITED_PAGES_KEY, JSON.stringify([...visitedPages.value]))
-  }
-}
-
-// 判断是否显示 NEW 徽章（仅在未访问时显示）
-function shouldShowNew(item: NavItem): boolean {
-  return item.isNew === true && !visitedPages.value.has(item.path)
-}
 
 const toggleCollapse = () => {
   isCollapsed.value = !isCollapsed.value
@@ -90,16 +77,14 @@ interface NavItem {
   path: string
   icon: string
   labelKey: string
-  isNew?: boolean
 }
 
 const navItems: NavItem[] = [
-  { path: '/', icon: 'home', labelKey: 'sidebar.home' },
-  { path: '/prompts', icon: 'file-text', labelKey: 'sidebar.prompts', isNew: true },
-  { path: '/availability', icon: 'activity', labelKey: 'sidebar.availability', isNew: true },
-  { path: '/speedtest', icon: 'zap', labelKey: 'sidebar.speedtest', isNew: true },
-  { path: '/env', icon: 'search', labelKey: 'sidebar.env', isNew: true },
+  { path: '/', icon: 'providers', labelKey: 'sidebar.home' },
+  { path: '/keys', icon: 'keys', labelKey: 'sidebar.apiKeys' },
   { path: '/logs', icon: 'bar-chart', labelKey: 'sidebar.logs' },
+  { path: '/availability', icon: 'activity', labelKey: 'sidebar.availability' },
+  { path: '/speedtest', icon: 'zap', labelKey: 'sidebar.speedtest' },
   { path: '/console', icon: 'terminal', labelKey: 'sidebar.console' },
   { path: '/settings', icon: 'settings', labelKey: 'sidebar.settings' },
 ]
@@ -108,29 +93,38 @@ const currentPath = computed(() => route.path)
 
 const navigate = (path: string) => {
   router.push(path)
-  // 移动端点击导航项后收起抽屉
   if (isMobile.value) isMobileOpen.value = false
+}
+
+const handleQuickLogout = async () => {
+  try {
+    await logoutAdmin()
+    showToast(t('auth.security.logoutSuccess'), 'success')
+  } catch {
+    showToast(t('auth.security.logoutFailed'), 'error')
+  }
 }
 </script>
 
 <template>
-  <!-- 移动端遮罩 -->
   <div
     v-if="isMobile"
     class="sidebar-backdrop"
     :class="{ visible: isMobileOpen }"
     @click="isMobileOpen = false"
   ></div>
-  <!-- 移动端顶栏汉堡按钮 -->
+
   <div v-if="isMobile" class="mobile-topbar">
-    <button class="hamburger-btn" @click="toggleMobile" aria-label="menu">
+    <button type="button" class="hamburger-btn" aria-label="menu" @click="toggleMobile">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <line x1="3" y1="6" x2="21" y2="6"></line>
         <line x1="3" y1="12" x2="21" y2="12"></line>
         <line x1="3" y1="18" x2="21" y2="18"></line>
       </svg>
     </button>
+    <span class="mobile-brand">CodeSwitch R</span>
   </div>
+
   <nav
     class="mac-sidebar"
     :class="{
@@ -140,8 +134,28 @@ const navigate = (path: string) => {
     }"
   >
     <div class="sidebar-header">
-      <span class="sidebar-title" v-if="!isCollapsed">Code Switch R</span>
-      <button class="collapse-btn" @click="toggleCollapse" :title="isCollapsed ? 'Expand' : 'Collapse'">
+      <div v-if="showLabels" class="brand-wrap">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 20 20" fill="none">
+            <path d="M4 6.5h4.5L11.5 10l-3 3.5H4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M11.5 6.5H16M11.5 13.5H16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+            <circle cx="11.5" cy="10" r="1.5" fill="currentColor" />
+          </svg>
+        </span>
+        <div class="brand-text">
+          <span class="sidebar-title">CodeSwitch R</span>
+          <span class="gateway-mini-status">
+            <span class="status-dot"></span>{{ t('sidebar.gatewayRunning') }}
+          </span>
+        </div>
+      </div>
+      <button
+        v-if="!isMobile"
+        type="button"
+        class="collapse-btn"
+        :title="isCollapsed ? 'Expand' : 'Collapse'"
+        @click="toggleCollapse"
+      >
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline v-if="isCollapsed" points="9 18 15 12 9 6"></polyline>
           <polyline v-else points="15 18 9 12 15 6"></polyline>
@@ -153,342 +167,472 @@ const navigate = (path: string) => {
       <button
         v-for="item in navItems"
         :key="item.path"
+        type="button"
         class="nav-item"
         :class="{ active: currentPath === item.path }"
-        :title="isCollapsed ? t(item.labelKey) : ''"
+        :title="!showLabels ? t(item.labelKey) : ''"
         @click="navigate(item.path)"
       >
-        <!-- Home -->
-        <svg v-if="item.icon === 'home'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path>
-          <polyline points="9 22 9 12 15 12 15 22"></polyline>
+        <!-- Providers -->
+        <svg v-if="item.icon === 'providers'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+          <rect x="3" y="4" width="18" height="6" rx="1.8"></rect>
+          <rect x="3" y="14" width="18" height="6" rx="1.8"></rect>
+          <circle cx="7" cy="7" r="1" fill="currentColor"></circle>
+          <circle cx="7" cy="17" r="1" fill="currentColor"></circle>
         </svg>
 
-        <!-- File Text -->
-        <svg v-else-if="item.icon === 'file-text'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
-          <polyline points="14 2 14 8 20 8"></polyline>
-          <line x1="16" y1="13" x2="8" y2="13"></line>
-          <line x1="16" y1="17" x2="8" y2="17"></line>
-          <polyline points="10 9 9 9 8 9"></polyline>
+        <!-- API Keys -->
+        <svg v-else-if="item.icon === 'keys'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="8" cy="15" r="4"></circle>
+          <path d="M10.85 12.15L19 4"></path>
+          <path d="M18 5l2 2"></path>
+          <path d="M15 8l2 2"></path>
         </svg>
-
 
         <!-- Activity -->
-        <svg v-else-if="item.icon === 'activity'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg v-else-if="item.icon === 'activity'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="22 12 18 12 15 21 9 3 6 12 2 12"></polyline>
         </svg>
 
         <!-- Zap -->
-        <svg v-else-if="item.icon === 'zap'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg v-else-if="item.icon === 'zap'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
         </svg>
 
-        <!-- Search -->
-        <svg v-else-if="item.icon === 'search'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <circle cx="11" cy="11" r="8"></circle>
-          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
-        </svg>
-
         <!-- Bar Chart -->
-        <svg v-else-if="item.icon === 'bar-chart'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg v-else-if="item.icon === 'bar-chart'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
           <line x1="12" y1="20" x2="12" y2="10"></line>
           <line x1="18" y1="20" x2="18" y2="4"></line>
-          <line x1="6" y1="20" x2="6" y2="16"></line>
+          <line x1="6" y1="20" x2="6" y2="14"></line>
         </svg>
 
         <!-- Terminal -->
-        <svg v-else-if="item.icon === 'terminal'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg v-else-if="item.icon === 'terminal'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="4 17 10 11 4 5"></polyline>
           <line x1="12" y1="19" x2="20" y2="19"></line>
         </svg>
 
         <!-- Settings -->
-        <svg v-else-if="item.icon === 'settings'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <svg v-else-if="item.icon === 'settings'" class="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="3"></circle>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
         </svg>
 
-        <span class="nav-label" v-if="!isCollapsed">{{ t(item.labelKey) }}</span>
-        <span v-if="shouldShowNew(item) && !isCollapsed" class="new-badge">NEW</span>
+        <span v-if="showLabels" class="nav-label">{{ t(item.labelKey) }}</span>
       </button>
     </div>
 
-    <div class="sidebar-footer" v-if="!isCollapsed">
-      <span class="version">{{ appVersion }}</span>
+    <div class="sidebar-footer">
+      <template v-if="showLabels">
+        <div class="footer-user-row">
+          <span class="footer-user" :title="authState.username || 'admin'">
+            <span class="user-avatar">{{ (authState.username || 'A').slice(0, 1).toUpperCase() }}</span>
+            <span class="user-name">{{ authState.username || 'admin' }}</span>
+          </span>
+          <div class="footer-mini-actions">
+            <button
+              type="button"
+              class="footer-icon-btn"
+              :title="t('components.main.controls.theme')"
+              @click="toggleQuickTheme"
+            >
+              <svg v-if="isDark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <circle cx="12" cy="12" r="4"></circle>
+                <path d="M12 3v2m0 14v2m9-9h-2M5 12H3m14.95 6.95-1.41-1.41M7.46 7.46 6.05 6.05m12.9 0-1.41 1.41M7.46 16.54l-1.41 1.41" stroke-linecap="round"></path>
+              </svg>
+              <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3a7 7 0 0 0 9.79 9.79z"></path>
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="footer-icon-btn"
+              :title="t('auth.security.logout')"
+              @click="handleQuickLogout"
+            >
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+                <polyline points="16 17 21 12 16 7"></polyline>
+                <line x1="21" y1="12" x2="9" y2="12"></line>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="footer-version-row">
+          <span class="version">{{ appVersion }}</span>
+          <span class="port-tag">:18101</span>
+        </div>
+      </template>
+      <template v-else>
+        <button
+          type="button"
+          class="footer-icon-btn"
+          :title="t('auth.security.logout')"
+          @click="handleQuickLogout"
+        >
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+            <polyline points="16 17 21 12 16 7"></polyline>
+            <line x1="21" y1="12" x2="9" y2="12"></line>
+          </svg>
+        </button>
+      </template>
     </div>
   </nav>
 </template>
 
 <style scoped>
 .mac-sidebar {
-  width: 200px;
-  min-width: 200px;
-  background: var(--mac-surface);
-  border-right: 1px solid var(--mac-border);
+  width: 180px;
+  min-width: 180px;
+  background: var(--mac-sidebar);
+  border-right: 1px solid var(--mac-sidebar-border);
   display: flex;
   flex-direction: column;
   height: 100%;
   overflow: hidden;
-  transition: width 0.2s ease, min-width 0.2s ease;
+  transition: width 0.18s ease, min-width 0.18s ease;
 }
 
 .mac-sidebar.collapsed {
-  width: 48px;
-  min-width: 48px;
+  width: 50px;
+  min-width: 50px;
 }
 
 .sidebar-header {
-  /* macOS 红绿灯按钮区域约 52px 高，添加额外 padding */
-  padding: 52px 16px 16px;
-  border-bottom: 1px solid var(--mac-border);
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
+  padding: 12px 10px 11px 12px;
+  border-bottom: 1px solid var(--mac-sidebar-border);
+  display: flex;
   align-items: center;
-  justify-items: center;
-  gap: 8px;
-  /* 拖拽区域 */
-  -webkit-app-region: drag;
-}
-
-.sidebar-header * {
-  /* 按钮等元素需要可点击 */
-  -webkit-app-region: no-drag;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 50px;
+  box-sizing: border-box;
 }
 
 .mac-sidebar.collapsed .sidebar-header {
-  padding: 52px 0 16px;
-  grid-template-columns: 1fr;
-  justify-items: center;
+  padding: 12px 0;
+  justify-content: center;
+}
+
+.brand-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.brand-mark {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: linear-gradient(135deg, #0a84ff 0%, #2563eb 100%);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  box-shadow: 0 2px 6px rgba(10, 132, 255, 0.25);
+}
+
+.brand-mark svg {
+  width: 15px;
+  height: 15px;
+}
+
+.brand-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .sidebar-title {
-  font-size: 1.1rem;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--mac-text);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.015em;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
-  grid-column: 2;
-  justify-self: center;
+  text-overflow: ellipsis;
+}
+
+.gateway-mini-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--mac-text-secondary);
+  line-height: 1.25;
+  margin-top: 1px;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.18);
 }
 
 .collapse-btn {
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
   border: none;
   background: transparent;
   border-radius: 6px;
   color: var(--mac-text-secondary);
   cursor: pointer;
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease;
   flex-shrink: 0;
-  grid-column: 3;
-  justify-self: end;
-}
-
-.mac-sidebar.collapsed .collapse-btn {
-  grid-column: 1;
-  justify-self: center;
 }
 
 .collapse-btn:hover {
-  background: rgba(15, 23, 42, 0.06);
+  background: var(--mac-surface-hover);
   color: var(--mac-text);
 }
 
-html.dark .collapse-btn:hover {
-  background: rgba(255, 255, 255, 0.08);
-}
-
 .collapse-btn svg {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
 }
 
 .nav-list {
   flex: 1;
-  padding: 12px 8px;
+  padding: 8px 8px;
   display: flex;
   flex-direction: column;
   gap: 2px;
   overflow-y: auto;
-  scrollbar-width: none; /* Firefox 隐藏滚动条但保留滚动 */
-  -ms-overflow-style: none; /* IE/Edge Legacy 隐藏滚动条 */
-}
-
-.nav-list::-webkit-scrollbar {
-  display: none; /* WebKit 隐藏滚动条 */
 }
 
 .mac-sidebar.collapsed .nav-list {
-  padding: 12px 0;
-  align-items: center;
+  padding: 8px 6px;
 }
 
 .nav-item {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
+  gap: 9px;
+  height: 34px;
+  padding: 0 10px;
   border: none;
   background: transparent;
+  border-radius: 7px;
   color: var(--mac-text-secondary);
-  font-size: 0.9rem;
+  font-size: 13px;
   font-weight: 500;
   cursor: pointer;
-  transition: all 0.15s ease;
-  /* 横向留出缓冲，避免被父级 overflow 裁切圆角 */
-  box-sizing: border-box;
-  width: calc(100% - 8px);
-  margin: 0 4px;
+  transition: background 0.15s ease, color 0.15s ease;
   text-align: left;
+  width: 100%;
+  box-sizing: border-box;
 }
 
 .mac-sidebar.collapsed .nav-item {
-  /* 收起态固定宽度，确保图标居中 */
-  width: 36px;
-  margin: 0 auto;
-  padding: 10px 0;
+  padding: 0;
   justify-content: center;
 }
 
 .nav-item:hover {
-  background: rgba(15, 23, 42, 0.06);
+  background: var(--mac-surface-hover);
   color: var(--mac-text);
 }
 
-html.dark .nav-item:hover {
-  background: rgba(255, 255, 255, 0.08);
-}
-
 .nav-item.active {
-  background: var(--mac-accent);
-  color: #fff;
+  background: color-mix(in srgb, var(--mac-accent) 12%, transparent);
+  color: var(--mac-accent);
+  font-weight: 600;
 }
 
-.nav-item.active:hover {
-  background: var(--mac-accent);
-  color: #fff;
+html.dark .nav-item.active {
+  background: rgba(41, 151, 255, 0.16);
+  color: #5eb0ff;
 }
 
 .nav-icon {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   flex-shrink: 0;
 }
 
 .nav-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   flex: 1;
 }
 
-.new-badge {
-  font-size: 0.6rem;
-  font-weight: 700;
-  padding: 2px 5px;
-  border-radius: 4px;
-  background: rgba(16, 185, 129, 0.15);
-  color: #10b981;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-}
-
-.nav-item.active .new-badge {
-  background: rgba(255, 255, 255, 0.2);
-  color: #fff;
-}
-
 .sidebar-footer {
-  padding: 12px 16px;
-  border-top: 1px solid var(--mac-border);
+  padding: 8px 10px 10px;
+  border-top: 1px solid var(--mac-sidebar-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.version {
-  font-size: 0.75rem;
+.mac-sidebar.collapsed .sidebar-footer {
+  align-items: center;
+  padding: 8px 4px;
+}
+
+.footer-user-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.footer-user {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.user-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--mac-accent) 16%, var(--mac-surface));
+  color: var(--mac-accent);
+  font-size: 11px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+}
+
+.user-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mac-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.footer-mini-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.footer-icon-btn {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
   color: var(--mac-text-secondary);
-  opacity: 0.6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
 
-/* ============================================================ */
-/* 移动端抽屉模式 (≤768px) —— 桌面端(>768px)完全不触发           */
-/* ============================================================ */
+.footer-icon-btn:hover {
+  background: var(--mac-surface-hover);
+  color: var(--mac-text);
+}
+
+.footer-icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+.footer-version-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--mac-text-secondary);
+  opacity: 0.78;
+}
+
+.port-tag {
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--mac-surface-strong);
+  border: 1px solid var(--mac-border);
+}
 
 .mobile-topbar {
-  display: none;
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 44px;
+  z-index: 900;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  background: var(--mac-surface);
+  border-bottom: 1px solid var(--mac-border);
+}
+
+.mobile-brand {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--mac-text);
 }
 
 .hamburger-btn {
-  width: 40px;
-  height: 40px;
+  width: 32px;
+  height: 32px;
+  padding: 0;
   border: none;
+  border-radius: 7px;
   background: transparent;
   color: var(--mac-text);
-  display: flex;
+  display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
 }
 
 .hamburger-btn svg {
-  width: 22px;
-  height: 22px;
+  width: 18px;
+  height: 18px;
 }
 
 .sidebar-backdrop {
-  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 950;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(2px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
 }
 
-@media (max-width: 768px) {
-  .mobile-topbar {
-    display: flex;
-    align-items: center;
-    position: fixed;
-    top: 0;
-    left: 0;
-    z-index: 50;
-    height: 48px;
-    padding-left: 8px;
-  }
+.sidebar-backdrop.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
 
-  .sidebar-backdrop {
-    display: block;
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.4);
-    z-index: 55;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.2s ease;
-  }
+.mac-sidebar.mobile {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 1000;
+  width: 210px;
+  min-width: 210px;
+  transform: translateX(-100%);
+  transition: transform 0.2s ease;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.25);
+}
 
-  .sidebar-backdrop.visible {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  /* 侧边栏变抽屉：默认隐藏，mobile-open 时滑出 */
-  .mac-sidebar.mobile {
-    position: fixed;
-    top: 0;
-    left: 0;
-    height: 100vh;
-    z-index: 60;
-    transform: translateX(-100%);
-    transition: transform 0.25s ease;
-    box-shadow: 2px 0 12px rgba(0, 0, 0, 0.15);
-  }
-
-  .mac-sidebar.mobile.mobile-open {
-    transform: translateX(0);
-  }
-
-  /* 移动端无 macOS 红绿灯，header padding 恢复正常 */
-  .mac-sidebar.mobile .sidebar-header {
-    padding: 16px;
-  }
+.mac-sidebar.mobile.mobile-open {
+  transform: translateX(0);
 }
 </style>

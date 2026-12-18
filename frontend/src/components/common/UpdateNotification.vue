@@ -158,7 +158,7 @@ function openReleaseLink() {
   overflow: hidden;
 }
 
-:global(.dark) .update-notification {
+html.dark .update-notification {
   background: #1e1e1e;
   border-color: #3a3a3a;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4);
@@ -201,7 +201,7 @@ function openReleaseLink() {
   margin-bottom: 4px;
 }
 
-:global(.dark) .update-title {
+html.dark .update-title {
   color: #f5f5f5;
 }
 
@@ -219,7 +219,7 @@ function openReleaseLink() {
   overflow: hidden;
 }
 
-:global(.dark) .progress-bar {
+html.dark .progress-bar {
   background: #3a3a3a;
 }
 
@@ -281,8 +281,8 @@ function openReleaseLink() {
   transition: background 0.2s, border-color 0.2s;
 }
 
-:global(.dark) .btn-dismiss,
-:global(.dark) .btn-cancel {
+html.dark .btn-dismiss,
+html.dark .btn-cancel {
   border-color: #3a3a3a;
 }
 
@@ -292,8 +292,8 @@ function openReleaseLink() {
   border-color: var(--mac-border-hover, #d1d1d6);
 }
 
-:global(.dark) .btn-dismiss:hover,
-:global(.dark) .btn-cancel:hover {
+html.dark .btn-dismiss:hover,
+html.dark .btn-cancel:hover {
   background: #2a2a2a;
 }
 
@@ -320,7 +320,7 @@ function openReleaseLink() {
   background: var(--mac-hover, #f5f5f5);
 }
 
-:global(.dark) .btn-close:hover {
+html.dark .btn-close:hover {
   background: #2a2a2a;
 }
 

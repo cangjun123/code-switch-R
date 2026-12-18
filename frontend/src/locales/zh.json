@@ -59,17 +59,19 @@
     "about": "关于"
   },
   "sidebar": {
-    "home": "首页",
+    "home": "供应商管理",
+    "apiKeys": "API 密钥",
     "prompts": "提示词",
     "mcp": "MCP",
     "skill": "技能",
     "gemini": "Gemini",
-    "availability": "可用性",
-    "speedtest": "测速",
+    "availability": "可用性监控",
+    "speedtest": "上游测速",
     "env": "环境",
-    "logs": "日志",
-    "console": "控制台",
-    "settings": "设置"
+    "logs": "请求日志",
+    "console": "运行日志",
+    "settings": "系统设置",
+    "gatewayRunning": "网关运行中"
   },
   "availability": {
     "title": "可用性监控",

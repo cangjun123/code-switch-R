@@ -431,11 +431,11 @@ onMounted(async () => {
   line-height: 1.4;
 }
 
-:global(.dark) .warning-title {
+html.dark .warning-title {
   color: #fbbf24;
 }
 
-:global(.dark) .warning-text {
+html.dark .warning-text {
   color: #fcd34d;
 }
 
@@ -585,17 +585,17 @@ onMounted(async () => {
 }
 
 /* Dark mode */
-:global(.dark) .mac-select,
-:global(.dark) .mac-input {
+html.dark .mac-select,
+html.dark .mac-input {
   background: var(--mac-surface-strong);
 }
 
-:global(.dark) .security-warning {
+html.dark .security-warning {
   background: rgba(245, 158, 11, 0.15);
   border-color: rgba(245, 158, 11, 0.4);
 }
 
-:global(.dark) .status-dot.status-active {
+html.dark .status-dot.status-active {
   background: #4ade80;
   box-shadow: 0 0 6px rgba(74, 222, 128, 0.6);
 }

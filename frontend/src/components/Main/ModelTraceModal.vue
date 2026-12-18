@@ -39,7 +39,7 @@
             type="button"
             :disabled="verifying"
             :class="['modeltrace-model-chip', `family-${model.family}`, { selected: selectedModel === model.id }]"
-            @click="selectedModel = model.id"
+            @click="selectModel(model)"
           >
             {{ model.displayName || model.id }}
           </button>
@@ -160,7 +160,7 @@
       </div>
     </div>
 
-    <footer class="form-actions modeltrace-footer">
+    <template #footer>
       <BaseButton variant="outline" type="button" @click="$emit('close')">
         {{ t('components.main.modelTrace.close') }}
       </BaseButton>
@@ -183,7 +183,7 @@
         <span v-if="verifying" class="btn-spinner"></span>
         {{ verifying ? t('components.main.modelTrace.verifying') : t('components.main.modelTrace.verify') }}
       </BaseButton>
-    </footer>
+    </template>
   </BaseModal>
 </template>
 
@@ -274,10 +274,24 @@ const filteredModels = computed(() => {
 
 const selectFamily = (famId: string) => {
   selectedFamily.value = famId
-  if (searchQuery.value) {
-    searchQuery.value = ''
-  }
+  searchQuery.value = ''
 }
+
+function selectModel(model: ModelTraceModelOption) {
+  if (isSearching.value) selectedFamily.value = model.family
+  selectedModel.value = model.id
+}
+
+watch(filteredModels, (list) => {
+  if (selectedModel.value && !list.some(model => model.id === selectedModel.value)) {
+    selectedModel.value = ''
+  }
+})
+
+watch([selectedFamily, selectedModel, customRequestModel], ([, model], [, previousModel]) => {
+  result.value = null
+  if (previousModel && previousModel !== model) customRequestModel.value = ''
+})
 
 const normalizeAliasForHighlight = (id: string): string => {
   const lower = (id || '').trim().toLowerCase().split('/').pop() || ''
@@ -388,8 +402,9 @@ onUnmounted(() => stopElapsedTimer())
 watch(
   () => props.open,
   async (open) => {
-    if (!open) return
-    requestSeq.value += 1
+    const seq = ++requestSeq.value
+    stopElapsedTimer()
+    localElapsedMs.value = 0
     result.value = null
     verifying.value = false
     progress.value = null
@@ -398,24 +413,22 @@ watch(
     streamText.value = ''
     searchQuery.value = ''
     customRequestModel.value = ''
+    if (!open) return
     if (models.value.length === 0) {
       try {
-        models.value = await getSupportedModels()
+        const supported = await getSupportedModels()
+        if (seq !== requestSeq.value) return
+        models.value = supported
       } catch (error) {
         console.error('Failed to load supported models', error)
       }
     }
+    if (seq !== requestSeq.value) return
     const targetFam = defaultFamilyForPlatform(props.platform)
     const hasTargetFam = targetFam === 'all' || models.value.some((m) => m.family === targetFam)
     selectedFamily.value = hasTargetFam ? targetFam : 'all'
-    // 若当前选中的模型不属于新平台对应的默认家族，重置选择以防误测跨平台模型
-    if (selectedModel.value && selectedFamily.value !== 'all') {
-      const curr = models.value.find((m) => m.id === selectedModel.value)
-      if (!curr || curr.family !== selectedFamily.value) {
-        selectedModel.value = ''
-      }
-    }
   },
+  { immediate: true },
 )
 
 const topProbabilities = computed(() =>
@@ -424,11 +437,7 @@ const topProbabilities = computed(() =>
 
 const formatProbability = (value: number) => `${(value * 100).toFixed(1)}%`
 
-const barWidth = (probability: number) => {
-  const max = result.value?.topProbability || 1
-  const ratio = max > 0 ? probability / max : 0
-  return `${Math.max(ratio * 100, probability > 0 ? 2 : 0)}%`
-}
+const barWidth = (probability: number) => `${Math.min(1, Math.max(0, probability)) * 100}%`
 
 const handleVerify = async () => {
   if (!selectedModel.value || verifying.value) return
@@ -468,6 +477,8 @@ const handleVerify = async () => {
   } finally {
     if (seq === requestSeq.value) {
       verifying.value = false
+      activeSessionId.value = ''
+      activeRequest.value = null
       stopElapsedTimer()
     }
   }
@@ -478,13 +489,13 @@ const handleVerify = async () => {
 .modeltrace-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 10px;
 }
 
 .modeltrace-section {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 7px;
 }
 
 .modeltrace-header-row {
@@ -524,7 +535,7 @@ const handleVerify = async () => {
   border-color: #0a84ff;
 }
 
-:global(html.dark) .modeltrace-search-input {
+html.dark .modeltrace-search-input {
   border-color: rgba(255, 255, 255, 0.18);
   background: rgba(255, 255, 255, 0.06);
 }
@@ -532,14 +543,16 @@ const handleVerify = async () => {
 .modeltrace-family-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 4px;
+  max-height: 92px;
+  overflow-y: auto;
 }
 
 .family-tab-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 10px;
+  padding: 0 8px;
   border-radius: 999px;
   border: 1px solid rgba(15, 23, 42, 0.12);
   background: transparent;
@@ -568,15 +581,15 @@ const handleVerify = async () => {
   opacity: 0.7;
 }
 
-:global(html.dark) .family-tab-pill {
+html.dark .family-tab-pill {
   border-color: rgba(255, 255, 255, 0.16);
 }
 
 .modeltrace-model-grid {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  max-height: 186px;
+  gap: 4px;
+  max-height: 96px;
   overflow-y: auto;
   padding: 2px 2px 4px;
 }
@@ -588,7 +601,11 @@ const handleVerify = async () => {
 }
 
 .modeltrace-model-chip {
-  padding: 6px 12px;
+  padding: 0 9px;
+  max-width: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
   border-radius: 999px;
   border: 1px solid rgba(15, 23, 42, 0.18);
   background: rgba(15, 23, 42, 0.04);
@@ -627,7 +644,7 @@ const handleVerify = async () => {
   color: #3b82f6;
 }
 
-:global(html.dark) .modeltrace-model-chip {
+html.dark .modeltrace-model-chip {
   border-color: rgba(255, 255, 255, 0.2);
   background: rgba(255, 255, 255, 0.06);
 }
@@ -664,20 +681,19 @@ const handleVerify = async () => {
   border-color: #0a84ff;
 }
 
-:global(html.dark) .modeltrace-override-input {
+html.dark .modeltrace-override-input {
   border-color: rgba(255, 255, 255, 0.16);
   background: rgba(255, 255, 255, 0.04);
 }
 
-.modeltrace-footer {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 12px;
-  margin-top: 16px;
-  padding-top: 14px;
-  border-top: 1px solid var(--mac-border);
+.modeltrace-search-input,
+.modeltrace-override-input,
+.family-tab-pill,
+.modeltrace-model-chip {
+  height: 28px;
+  box-sizing: border-box;
 }
+
 
 /* ===== 实时进度 ===== */
 .modeltrace-progress {
@@ -690,7 +706,7 @@ const handleVerify = async () => {
   border: 1px solid rgba(10, 132, 255, 0.18);
 }
 
-:global(html.dark) .modeltrace-progress {
+html.dark .modeltrace-progress {
   background: rgba(10, 132, 255, 0.1);
 }
 
@@ -716,7 +732,7 @@ const handleVerify = async () => {
   border-radius: 1px;
 }
 
-:global(html.dark) .progress-step:not(:last-child)::after {
+html.dark .progress-step:not(:last-child)::after {
   background: rgba(255, 255, 255, 0.15);
 }
 
@@ -733,7 +749,7 @@ const handleVerify = async () => {
   flex-shrink: 0;
 }
 
-:global(html.dark) .step-dot {
+html.dark .step-dot {
   background: rgba(255, 255, 255, 0.25);
 }
 
@@ -813,7 +829,7 @@ const handleVerify = async () => {
   white-space: pre-wrap;
 }
 
-:global(html.dark) .stream-box {
+html.dark .stream-box {
   background: rgba(0, 0, 0, 0.25);
   border-color: rgba(255, 255, 255, 0.1);
 }
@@ -904,7 +920,7 @@ const handleVerify = async () => {
 
 .modeltrace-bar-row {
   display: grid;
-  grid-template-columns: 175px 1fr 56px;
+  grid-template-columns: min(40%, 175px) 1fr 56px;
   align-items: center;
   gap: 10px;
   font-size: 12px;
@@ -932,7 +948,7 @@ const handleVerify = async () => {
   overflow: hidden;
 }
 
-:global(html.dark) .bar-track {
+html.dark .bar-track {
   background: rgba(255, 255, 255, 0.12);
 }
 

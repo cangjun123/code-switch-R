@@ -577,66 +577,66 @@ onUnmounted(() => {
   color: #7a7f86;
 }
 
-:global(.dark) .tray-panel {
+html.dark .tray-panel {
   background: #2c2f35;
   border-color: rgba(255, 255, 255, 0.06);
   box-shadow: 0 12px 26px rgba(0, 0, 0, 0.4);
 }
 
-:global(.dark) .tray-header {
+html.dark .tray-header {
   border-bottom-color: rgba(255, 255, 255, 0.08);
 }
 
-:global(.dark) .tray-brand__icon {
+html.dark .tray-brand__icon {
   background: rgba(255, 255, 255, 0.08);
   border-color: rgba(255, 255, 255, 0.12);
   color: #f1f5f9;
   box-shadow: 0 8px 16px rgba(0, 0, 0, 0.35);
 }
 
-:global(.dark) .tray-brand__name {
+html.dark .tray-brand__name {
   color: #f1f5f9;
 }
 
-:global(.dark) .tray-status {
+html.dark .tray-status {
   color: rgba(241, 245, 249, 0.6);
 }
 
-:global(.dark) .tray-status__dot {
+html.dark .tray-status__dot {
   background: rgba(148, 163, 184, 0.6);
   box-shadow: 0 0 0 2px rgba(148, 163, 184, 0.3);
 }
 
-:global(.dark) .tray-status.active {
+html.dark .tray-status.active {
   color: #f1f5f9;
 }
 
-:global(.dark) .tray-status.active .tray-status__dot {
+html.dark .tray-status.active .tray-status__dot {
   background: #7ce07f;
   box-shadow: 0 0 0 2px rgba(124, 224, 127, 0.3);
 }
 
-:global(.dark) .tray-item__title {
+html.dark .tray-item__title {
   color: #f1f5f9;
 }
 
-:global(.dark) .tray-item__value {
+html.dark .tray-item__value {
   color: rgba(241, 245, 249, 0.7);
 }
 
-:global(.dark) .tray-item__percent {
+html.dark .tray-item__percent {
   color: #7ce07f;
 }
 
-:global(.dark) .tray-progress {
+html.dark .tray-progress {
   background: rgba(255, 255, 255, 0.12);
 }
 
-:global(.dark) .tray-progress__bar {
+html.dark .tray-progress__bar {
   background: linear-gradient(90deg, #5dbb63 0%, #7ce07f 100%);
 }
 
-:global(.dark) .tray-meta {
+html.dark .tray-meta {
   color: rgba(241, 245, 249, 0.6);
 }
 </style>

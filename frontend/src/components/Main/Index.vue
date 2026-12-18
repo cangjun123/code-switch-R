@@ -1,309 +1,134 @@
 <template>
   <div class="main-shell">
-    <div class="global-actions">
-      <p class="global-eyebrow">{{ t('components.main.hero.eyebrow') }}</p>
-      <button
-        class="ghost-icon"
-        :data-tooltip="t('components.main.controls.theme')"
-        @click="toggleTheme"
-      >
-        <svg v-if="themeIcon === 'sun'" viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="12" r="4" stroke="currentColor" stroke-width="1.5" fill="none" />
-          <path
-            d="M12 3v2m0 14v2m9-9h-2M5 12H3m14.95 6.95-1.41-1.41M7.46 7.46 6.05 6.05m12.9 0-1.41 1.41M7.46 16.54l-1.41 1.41"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-          />
-        </svg>
-        <svg v-else viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M21 12.79A9 9 0 1111.21 3a7 7 0 109.79 9.79z"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
-      <button
-        v-if="showImportButton"
-        class="ghost-icon"
-        :data-tooltip="importButtonTooltip"
-        :disabled="importBusy"
-        @click="handleImportClick"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true" :class="{ rotating: importBusy }">
-          <path
-            d="M12 4v9"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            fill="none"
-          />
-          <path
-            d="M8.5 10.5l3.5 3.5 3.5-3.5"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            fill="none"
-          />
-          <path
-            d="M5 19h14"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            fill="none"
-          />
-        </svg>
-      </button>
-      <button
-        class="ghost-icon"
-        :data-tooltip="t('components.main.controls.settings')"
-        @click="goToSettings"
-      >
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M12 15a3 3 0 100-6 3 3 0 000 6z"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            fill="none"
-          />
-          <path
-            d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            fill="none"
-          />
-        </svg>
-      </button>
-    </div>
-    <div class="contrib-page">
-      <!-- 首次使用提示横幅 -->
-      <div v-if="showFirstRunPrompt" class="first-run-banner">
-        <div class="banner-content">
-          <span class="banner-icon">💡</span>
-          <span class="banner-text">{{ t('components.main.firstRun.message') }}</span>
-        </div>
-        <div class="banner-actions">
-          <button class="banner-btn primary" @click="goToImportSettings">
-            {{ t('components.main.firstRun.goToSettings') }}
-          </button>
-          <button class="banner-btn" @click="dismissFirstRunPrompt">
-            {{ t('components.main.firstRun.dismiss') }}
-          </button>
-        </div>
+    <div class="global-actions main-top-header">
+      <div class="header-left-group">
+        <h1 class="global-eyebrow">{{ locale.startsWith('zh') ? '供应商管理' : 'Providers' }}</h1>
+        <span class="gateway-live-pill">
+          <span class="gateway-live-dot"></span>
+          <span>{{ locale.startsWith('zh') ? '统一网关 :18101' : 'Gateway :18101' }}</span>
+        </span>
+        <button type="button" class="gateway-guide-btn" @click="gatewayGuideOpen = true">
+          {{ locale.startsWith('zh') ? '接入信息' : 'Endpoints' }}
+        </button>
       </div>
+      <div class="header-right-group">
+        <button
+          type="button"
+          class="ghost-icon"
+          :class="{ rotating: refreshing }"
+          :data-tooltip="t('components.main.tabs.refresh')"
+          :disabled="refreshing"
+          @click="refreshAllData"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              fill="none"
+            />
+          </svg>
+        </button>
+        <BaseButton type="button" @click="openCreateModal">
+          + {{ t('components.main.tabs.addCard') }}
+        </BaseButton>
+      </div>
+    </div>
+
+    <div class="contrib-page">
       <ContribHeatmap
+        v-if="showHeatmap"
         ref="heatmapRef"
         :visible="showHeatmap"
       />
 
       <section class="automation-section">
-      <div class="section-header">
-        <div class="tab-group" role="tablist" :aria-label="t('components.main.tabs.ariaLabel')">
-          <button
-            v-for="(tab, idx) in tabs"
-            :key="tab.id"
-            class="tab-pill"
-            :class="{ active: selectedIndex === idx }"
-            role="tab"
-            :aria-selected="selectedIndex === idx"
-            type="button"
-            @click="onTabChange(idx)"
-          >
-            <span class="tab-label-full">{{ tab.label }}</span>
-            <span class="tab-label-short">{{ tab.short }}</span>
-          </button>
-        </div>
-        <div class="section-controls">
-          <div class="relay-toggle" :aria-label="currentProxyLabel">
-            <div v-if="showProxyToggle" class="relay-switch">
-              <label class="mac-switch sm">
-                <input
-                  type="checkbox"
-                  :checked="activeProxyState"
-                  :disabled="activeProxyBusy"
-                  @change="onProxyToggle"
-                />
-                <span></span>
-              </label>
-              <span class="relay-tooltip-content">{{ currentProxyLabel }} · {{ t('components.main.relayToggle.tooltip') }}</span>
-            </div>
-          </div>
-          <button
-            class="ghost-icon"
-            :data-tooltip="t('components.main.tabs.addCard')"
-            @click="openCreateModal"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M12 5v14M5 12h14"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                fill="none"
-              />
-            </svg>
-          </button>
-          <button
-            class="ghost-icon"
-            :class="{ 'rotating': refreshing }"
-            :data-tooltip="t('components.main.tabs.refresh')"
-            @click="refreshAllData"
-            :disabled="refreshing"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0118.8-4.3M22 12.5a10 10 0 01-18.8 4.2"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                fill="none"
-              />
-            </svg>
-          </button>
-        </div>
-      </div>
-
-      <!-- 'others' Tab: CLI 工具选择器 -->
-      <div v-if="activeTab === 'others'" class="cli-tool-selector">
-        <div class="tool-selector-row">
-          <select
-            v-model="selectedToolId"
-            class="tool-select"
-            @change="onToolSelect"
-          >
-            <option v-if="customCliTools.length === 0" value="" disabled>
-              {{ t('components.main.customCli.noTools') }}
-            </option>
-            <option
-              v-for="tool in customCliTools"
-              :key="tool.id"
-              :value="tool.id"
+        <div class="section-header">
+          <div class="tab-group" role="tablist" :aria-label="t('components.main.tabs.ariaLabel')">
+            <button
+              v-for="tab in visibleTabs"
+              :key="tab.id"
+              class="tab-pill"
+              :class="{ active: activeTab === tab.id }"
+              role="tab"
+              :aria-selected="activeTab === tab.id"
+              type="button"
+              @click="onSelectTabId(tab.id)"
             >
-              {{ tool.name }}
-            </option>
-          </select>
-          <button
-            class="ghost-icon add-tool-btn"
-            :data-tooltip="t('components.main.customCli.addTool')"
-            @click="openCliToolModal"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M12 5v14M5 12h14"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                fill="none"
-              />
-            </svg>
-          </button>
-          <button
-            v-if="selectedToolId"
-            class="ghost-icon"
-            :data-tooltip="t('components.main.form.editTitle')"
-            @click="editCurrentCliTool"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M11.983 2.25a1.125 1.125 0 011.077.81l.563 2.101a7.482 7.482 0 012.326 1.343l2.08-.621a1.125 1.125 0 011.356.651l1.313 3.207a1.125 1.125 0 01-.442 1.339l-1.86 1.205a7.418 7.418 0 010 2.686l1.86 1.205a1.125 1.125 0 01.442 1.339l-1.313 3.207a1.125 1.125 0 01-1.356.651l-2.08-.621a7.482 7.482 0 01-2.326 1.343l-.563 2.101a1.125 1.125 0 01-1.077.81h-2.634a1.125 1.125 0 01-1.077-.81l-.563-2.101a7.482 7.482 0 01-2.326-1.343l-2.08.621a1.125 1.125 0 01-1.356-.651l-1.313-3.207a1.125 1.125 0 01.442-1.339l1.86-1.205a7.418 7.418 0 010-2.686l-1.86-1.205a1.125 1.125 0 01-.442-1.339l1.313-3.207a1.125 1.125 0 011.356-.651l2.08.621a7.482 7.482 0 012.326-1.343l.563-2.101a1.125 1.125 0 011.077-.81h2.634z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-              <path d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
-            </svg>
-          </button>
-          <button
-            v-if="selectedToolId"
-            class="ghost-icon"
-            :data-tooltip="t('components.main.form.actions.delete')"
-            @click="deleteCurrentCliTool"
-          >
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                d="M9 3h6m-7 4h8m-6 0v11m4-11v11M5 7h14l-.867 12.138A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.862L5 7z"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.5"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              />
-            </svg>
-          </button>
+              <span class="tab-label-full">{{ tab.label }}</span>
+              <span class="tab-label-short">{{ tab.short }}</span>
+              <span class="tab-count-pill">{{ (cards[tab.id] ?? []).length }}</span>
+            </button>
+          </div>
+          <div class="section-controls">
+            <input
+              v-model="providerSearchQuery"
+              type="text"
+              class="base-input provider-filter-input"
+              :placeholder="locale.startsWith('zh') ? '搜索渠道名或 URL...' : 'Filter providers...'"
+            />
+            <select v-model="providerStatusFilter" class="mac-select provider-status-select">
+              <option value="all">{{ locale.startsWith('zh') ? '全部状态' : 'All Status' }}</option>
+              <option value="enabled">{{ locale.startsWith('zh') ? '仅已启用' : 'Enabled' }}</option>
+              <option value="blocked">{{ locale.startsWith('zh') ? '异常 / 隔离' : 'Blocked' }}</option>
+            </select>
+          </div>
         </div>
-        <p v-if="customCliTools.length === 0" class="no-tools-hint">
-          {{ t('components.main.customCli.noTools') }} - {{ t('components.main.customCli.addTool') }}
-        </p>
-      </div>
 
-      <div class="automation-list" @dragover.prevent>
-        <div
-          v-for="card in activeCards"
-          :key="card.id"
-          :ref="el => { if (card.name === highlightedProvider) scrollToCard(el as HTMLElement) }"
-        >
-          <ProviderCard
-            :card="card"
-            :info-ref="providerInfoRef(card)"
-            :info-revision="upstreamInfoRevision"
-            :active-tab="activeTab"
-            :active-proxy-state="activeProxyState"
-            :is-last-used="isLastUsedProvider(card.name)"
-            :is-highlighted="highlightedProvider === card.name"
-            :is-direct-applied="isDirectApplied(card)"
-            :is-dragging="draggingId === card.id"
-            :blacklist-status="getProviderBlacklistStatus(card.name)"
-            :stats="providerStatDisplay(card.name)"
-            :resolved-theme="resolvedTheme"
-            :connectivity-indicator-class="getConnectivityIndicatorClass(card.id)"
-            :connectivity-tooltip="getConnectivityTooltip(card.id)"
-            :show-model-trace-button="showModelTraceButton"
-            :show-pelican-test-button="showPelicanTestButton"
-            :supports-dedicated-key="isDedicatedKeyTab(activeTab)"
-            :dedicated-key="dedicatedKeyFor(activeTab, card)"
-            @dragstart="onDragStart"
-            @dragend="onDragEnd"
-            @drop="onDrop"
-            @toggle-enabled="persistProviders(activeTab)"
-            @direct-apply="handleDirectApply"
-            @open-model-trace="openModelTrace"
-            @open-pelican-test="openPelicanTest"
-            @configure="configure"
-            @duplicate="handleDuplicate"
-            @copy-dedicated-key="handleCopyDedicatedKey"
-            @remove="requestRemove"
-            @unblock="handleUnblockAndReset"
-            @reset-level="handleResetLevel"
-            @open-official-site="openOfficialSite"
-          />
+        <div v-if="filteredActiveCards.length === 0" class="provider-empty-hint">
+          {{
+            activeCards.length === 0
+              ? (locale.startsWith('zh') ? '当前平台暂无供应商，点击右上角新增' : 'No providers configured yet')
+              : (locale.startsWith('zh') ? '没有匹配筛选条件的供应商' : 'No providers match current filter')
+          }}
         </div>
-      </div>
 
-      <!-- 自定义 CLI 工具配置文件编辑器 -->
-      <CustomCliConfigEditor
-        v-if="activeTab === 'others' && selectedToolId && selectedCustomCliTool"
-        :tool-id="selectedToolId"
-        :tool-name="selectedCustomCliTool.name"
-        :config-files="selectedCustomCliTool.configFiles"
-        @saved="onConfigFileSaved"
-      />
+        <div v-else class="automation-list" @dragover.prevent>
+          <div
+            v-for="card in filteredActiveCards"
+            :key="card.id"
+          >
+            <ProviderCard
+              :card="card"
+              :info-ref="providerInfoRef(card)"
+              :info-revision="upstreamInfoRevision"
+              :active-tab="activeTab"
+              :active-proxy-state="activeProxyState"
+              :is-last-used="isLastUsedProvider(card.name)"
+              :is-highlighted="highlightedProvider === card.name"
+              :is-direct-applied="false"
+              :is-dragging="draggingId === card.id"
+              :blacklist-status="getProviderBlacklistStatus(card.name)"
+              :stats="providerStatDisplay(card.name)"
+              :resolved-theme="resolvedTheme"
+              :connectivity-indicator-class="getConnectivityIndicatorClass(card.id)"
+              :connectivity-tooltip="getConnectivityTooltip(card.id)"
+              :show-model-trace-button="showModelTraceButton"
+              :show-pelican-test-button="showPelicanTestButton"
+              :supports-dedicated-key="isDedicatedKeyTab(activeTab)"
+              :dedicated-key="dedicatedKeyFor(activeTab, card)"
+              @dragstart="onDragStart"
+              @dragend="onDragEnd"
+              @drop="onDrop"
+              @toggle-enabled="persistProviders(activeTab)"
+              @open-model-trace="openModelTrace"
+              @open-pelican-test="openPelicanTest"
+              @configure="configure"
+              @duplicate="handleDuplicate"
+              @copy-dedicated-key="handleCopyDedicatedKey"
+              @remove="requestRemove"
+              @unblock="handleUnblockAndReset"
+              @reset-level="handleResetLevel"
+              @open-official-site="openOfficialSite"
+              @view-logs="handleViewProviderLogs"
+            />
+          </div>
+        </div>
       </section>
+
+      <GatewayAccessModal :open="gatewayGuideOpen" @close="gatewayGuideOpen = false" />
 
       <ProviderEditModal
         :open="modalState.open"
@@ -533,6 +358,7 @@ import BaseModal from '../common/BaseModal.vue'
 import BaseInput from '../common/BaseInput.vue'
 import ContribHeatmap from './ContribHeatmap.vue'
 import ProviderCard from './ProviderCard.vue'
+import GatewayAccessModal from './GatewayAccessModal.vue'
 import type { UpstreamInfoConfig, ProviderInfoRef } from '../../services/providerInfo'
 import ProviderEditModal from './ProviderEditModal.vue'
 import CustomCliConfigEditor from '../common/CustomCliConfigEditor.vue'
@@ -691,7 +517,10 @@ const providerStatsLoaded = reactive<Record<ProviderTab, boolean>>({
   others: false,
 })
 let providerStatsTimer: number | undefined
-const showHeatmap = ref(true)
+const showHeatmap = ref(localStorage.getItem('app-settings-heatmap') !== 'false')
+const gatewayGuideOpen = ref(false)
+const providerSearchQuery = ref('')
+const providerStatusFilter = ref<'all' | 'enabled' | 'blocked'>('all')
 const importStatus = ref<ConfigImportStatus | null>(null)
 const importBusy = ref(false)
 const showFirstRunPrompt = ref(false)
@@ -1570,53 +1399,34 @@ const loadLastUsedProviders = async () => {
   }
 }
 
-// 切换到指定平台的 Tab 并高亮供应商
-// @author sm
-const switchToTabAndHighlight = (platform: string, providerName: string) => {
-  // 切换到对应的 Tab
-  const tabIndex = tabs.findIndex(tab => tab.id === platform)
-  if (tabIndex >= 0 && selectedIndex.value !== tabIndex) {
-    selectedIndex.value = tabIndex
-  }
-
-  // 更新最后使用的供应商
-  lastUsedProviders[platform] = {
-    platform,
-    provider_name: providerName,
-    updated_at: Date.now(),
-  }
-
-  // 高亮闪烁供应商卡片
+// 仅在当前查看同一平台时轻量高亮，绝不跨设备强行抢切 Tab 或劫持滚动条
+const pulseHighlightIfActivePlatform = (platform: string, providerName: string) => {
+  if (activeTab.value !== platform) return
   highlightedProvider.value = providerName
-
-  // 清除之前的高亮计时器
   if (highlightTimer) {
     clearTimeout(highlightTimer)
   }
-
-  // 3 秒后取消高亮
   highlightTimer = window.setTimeout(() => {
     highlightedProvider.value = null
-  }, 3000)
+  }, 2400)
+}
 
-  // 刷新黑名单状态
+const handleProviderSwitched = (event: { data: { platform: string; toProvider: string } }) => {
+  const { platform, toProvider } = event.data
+  lastUsedProviders[platform] = {
+    platform,
+    provider_name: toProvider,
+    updated_at: Date.now(),
+  }
+  pulseHighlightIfActivePlatform(platform, toProvider)
   void loadBlacklistStatus(platform as ProviderTab)
 }
 
-// 处理供应商切换事件
-// @author sm
-const handleProviderSwitched = (event: { data: { platform: string; toProvider: string } }) => {
-  const { platform, toProvider } = event.data
-  console.log('[Event] provider:switched', platform, toProvider)
-  switchToTabAndHighlight(platform, toProvider)
-}
-
-// 处理供应商拉黑事件
-// @author sm
 const handleProviderBlacklisted = (event: { data: { platform: string; providerName: string } }) => {
   const { platform, providerName } = event.data
-  console.log('[Event] provider:blacklisted', platform, providerName)
-  switchToTabAndHighlight(platform, providerName)
+  // 拉黑事件绝不写入 lastUsedProviders，防止被隔离渠道被误标为“最近使用”
+  pulseHighlightIfActivePlatform(platform, providerName)
+  void loadBlacklistStatus(platform as ProviderTab)
 }
 
 // 判断供应商是否是最后使用的
@@ -1670,58 +1480,50 @@ const stopBlacklistTimers = () => {
   }
 }
 
+let hasMountedOnce = false
+
 onMounted(async () => {
   await loadProvidersFromDisk()
   void loadDedicatedKeys('codex')
   void loadDedicatedKeys('claude')
   void loadDedicatedKeys('gemini')
   void loadDedicatedKeys('gpt-image')
-  await Promise.all(providerTabIds.map(refreshProxyState))
-  await Promise.all(providerTabIds.map((tab) => refreshDirectAppliedStatus(tab)))
   await Promise.all(providerTabIds.map((tab) => loadProviderStats(tab)))
   await loadAppSettings()
-  await refreshImportStatus()
-  await checkFirstRun()  // 检查是否首次使用
   startProviderStatsTimer()
 
-  // 加载初始黑名单状态
   await Promise.all(providerTabIds.map((tab) => loadBlacklistStatus(tab)))
-
-  // 加载初始可用性监控结果（改用新服务）
   await loadAvailabilityResults()
-
   startBlacklistTimers()
 
-  // 窗口焦点事件：从最小化恢复时立即刷新黑名单状态
   const handleWindowFocus = () => {
     void loadBlacklistStatus(activeTab.value)
   }
   window.addEventListener('focus', handleWindowFocus)
-
-  // 存储定时器 ID 以便清理
   ;(window as any).__handleWindowFocus = handleWindowFocus
 
   window.addEventListener('app-settings-updated', handleAppSettingsUpdated)
 
-  // 监听可用性页面的 Provider 更新事件
   const handleProvidersUpdated = () => {
-    void loadProvidersFromDisk().then(() => { upstreamInfoRevision.value++ })
+    void loadProvidersFromDisk().then(() => {
+      upstreamInfoRevision.value++
+    })
   }
   window.addEventListener('providers-updated', handleProvidersUpdated)
   ;(window as any).__handleProvidersUpdated = handleProvidersUpdated
 
-  // 加载最后使用的供应商
   await loadLastUsedProviders()
 
-  // 监听供应商切换和拉黑事件
   unsubscribeSwitched = Events.On('provider:switched', handleProviderSwitched as Events.Callback)
   unsubscribeBlacklisted = Events.On('provider:blacklisted', handleProviderBlacklisted as Events.Callback)
   unsubscribeSentinel = Events.On('codex:sentinel_degraded', () => {
     void loadBlacklistStatus('codex')
   })
+  hasMountedOnce = true
 })
 
 onActivated(() => {
+  if (!hasMountedOnce) return
   startProviderStatsTimer()
   startBlacklistTimers()
   void loadBlacklistStatus(activeTab.value)
@@ -1763,8 +1565,45 @@ onUnmounted(() => {
 })
 
 const selectedIndex = ref(0)
-const activeTab = computed<ProviderTab>(() => tabs[selectedIndex.value]?.id ?? tabs[0].id)
+const visibleTabs = computed(() => tabs.filter((tab) => tab.id !== 'others'))
+const activeTab = computed<ProviderTab>(() => {
+  const cur = tabs[selectedIndex.value]?.id
+  if (!cur || cur === 'others') return 'claude'
+  return cur
+})
+const onSelectTabId = (tabId: ProviderTab) => {
+  const idx = tabs.findIndex((t) => t.id === tabId)
+  if (idx >= 0) onTabChange(idx)
+}
 const activeCards = computed(() => cards[activeTab.value] ?? [])
+const filteredActiveCards = computed(() => {
+  const q = providerSearchQuery.value.trim().toLowerCase()
+  const filter = providerStatusFilter.value
+  return activeCards.value.filter((card) => {
+    if (filter === 'enabled' && !card.enabled) return false
+    if (filter === 'blocked') {
+      const bl = getProviderBlacklistStatus(card.name)
+      const isBlocked = !!bl?.isBlacklisted || (bl?.blacklistLevel ?? 0) > 0
+      if (!isBlocked) return false
+    }
+    if (!q) return true
+    return (
+      card.name.toLowerCase().includes(q) ||
+      (card.apiUrl || '').toLowerCase().includes(q) ||
+      (card.officialSite || '').toLowerCase().includes(q)
+    )
+  })
+})
+
+const handleViewProviderLogs = (card: AutomationCard) => {
+  router.push({
+    path: '/logs',
+    query: {
+      platform: activeTab.value,
+      provider: card.name,
+    },
+  })
+}
 
 // 连通性测试模型选项（根据平台）
 const connectivityTestModelOptions = computed(() => {
@@ -2484,17 +2323,6 @@ const submitModal = async (): Promise<boolean> => {
     }
   }
 
-  // 保存 CLI 配置（仅支持 claude/codex/gemini 平台）
-  const cliConfig = modalState.form.cliConfig
-  const supportedPlatforms: string[] = ['claude', 'codex', 'gemini']
-  if (cliConfig && Object.keys(cliConfig).length > 0 && supportedPlatforms.includes(modalState.tabId as CLIPlatform)) {
-    try {
-      await saveCLIConfig(modalState.tabId as CLIPlatform, cliConfig)
-    } catch (error) {
-      console.error('保存 CLI 配置失败:', error)
-    }
-  }
-
   closeModal()
 
   // 通知可用性页面刷新
@@ -3025,6 +2853,92 @@ const confirmDeleteCliTool = async () => {
 </script>
 
 <style scoped>
+.main-top-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.header-left-group,
+.header-right-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gateway-live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--mac-surface);
+  border: 1px solid var(--mac-border);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--mac-text-secondary);
+}
+
+.gateway-live-dot {
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+
+.gateway-guide-btn {
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--mac-border);
+  background: var(--mac-surface);
+  color: var(--mac-accent);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.gateway-guide-btn:hover {
+  border-color: var(--mac-accent);
+  background: color-mix(in srgb, var(--mac-accent) 8%, var(--mac-surface));
+}
+
+.tab-count-pill {
+  margin-left: 5px;
+  padding: 0 5px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.16);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+}
+
+.provider-filter-input {
+  width: 185px;
+}
+
+.provider-status-select {
+  min-width: 112px;
+}
+
+.provider-empty-hint {
+  padding: 28px 16px;
+  text-align: center;
+  border-radius: var(--card-radius);
+  border: 1px dashed var(--mac-border);
+  background: var(--mac-surface);
+  color: var(--mac-text-secondary);
+  font-size: 13px;
+}
+
 /* 正在使用的供应商卡片样式 */
 /* @author sm */
 .automation-card.is-last-used {
@@ -3064,17 +2978,17 @@ const confirmDeleteCliTool = async () => {
 }
 
 /* 暗色模式适配 */
-:global(.dark) .automation-card.is-last-used {
+html.dark .automation-card.is-last-used {
   border-color: rgb(52, 211, 153);
   box-shadow: 0 0 8px rgba(52, 211, 153, 0.3);
 }
 
-:global(.dark) .last-used-badge {
+html.dark .last-used-badge {
   background: rgb(52, 211, 153);
   color: rgb(6, 78, 59);
 }
 
-:global(.dark) .automation-card.is-highlighted {
+html.dark .automation-card.is-highlighted {
   border-color: rgb(251, 191, 36);
   box-shadow: 0 0 12px rgba(251, 191, 36, 0.5);
 }
@@ -3190,52 +3104,52 @@ const confirmDeleteCliTool = async () => {
 }
 
 /* 暗色模式适配 */
-:global(.dark) .level-badge.level-1 {
+html.dark .level-badge.level-1 {
   background: rgba(16, 185, 129, 0.18);
   color: rgb(52, 211, 153);
 }
 
-:global(.dark) .level-badge.level-2 {
+html.dark .level-badge.level-2 {
   background: rgba(34, 197, 94, 0.18);
   color: rgb(74, 222, 128);
 }
 
-:global(.dark) .level-badge.level-3 {
+html.dark .level-badge.level-3 {
   background: rgba(132, 204, 22, 0.18);
   color: rgb(163, 230, 53);
 }
 
-:global(.dark) .level-badge.level-4 {
+html.dark .level-badge.level-4 {
   background: rgba(234, 179, 8, 0.18);
   color: rgb(250, 204, 21);
 }
 
-:global(.dark) .level-badge.level-5 {
+html.dark .level-badge.level-5 {
   background: rgba(245, 158, 11, 0.18);
   color: rgb(251, 191, 36);
 }
 
-:global(.dark) .level-badge.level-6 {
+html.dark .level-badge.level-6 {
   background: rgba(249, 115, 22, 0.18);
   color: rgb(251, 146, 60);
 }
 
-:global(.dark) .level-badge.level-7 {
+html.dark .level-badge.level-7 {
   background: rgba(239, 68, 68, 0.18);
   color: rgb(248, 113, 113);
 }
 
-:global(.dark) .level-badge.level-8 {
+html.dark .level-badge.level-8 {
   background: rgba(220, 38, 38, 0.18);
   color: rgb(239, 68, 68);
 }
 
-:global(.dark) .level-badge.level-9 {
+html.dark .level-badge.level-9 {
   background: rgba(190, 18, 60, 0.18);
   color: rgb(244, 63, 94);
 }
 
-:global(.dark) .level-badge.level-10 {
+html.dark .level-badge.level-10 {
   background: rgba(159, 18, 57, 0.18);
   color: rgb(236, 72, 153);
 }
@@ -3525,7 +3439,7 @@ const confirmDeleteCliTool = async () => {
   gap: 16px;
 }
 
-:global(.dark) .first-run-banner {
+html.dark .first-run-banner {
   background: linear-gradient(135deg, rgba(59, 130, 246, 0.15) 0%, rgba(147, 51, 234, 0.15) 100%);
   border-color: rgba(59, 130, 246, 0.3);
 }
@@ -3577,16 +3491,16 @@ const confirmDeleteCliTool = async () => {
   filter: brightness(1.1);
 }
 
-:global(.dark) .banner-btn {
+html.dark .banner-btn {
   background: rgba(255, 255, 255, 0.1);
   border-color: rgba(255, 255, 255, 0.1);
 }
 
-:global(.dark) .banner-btn:hover {
+html.dark .banner-btn:hover {
   background: rgba(255, 255, 255, 0.15);
 }
 
-:global(.dark) .banner-btn.primary {
+html.dark .banner-btn.primary {
   background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%);
 }
 
@@ -3620,22 +3534,22 @@ const confirmDeleteCliTool = async () => {
   background-color: #9ca3af;
 }
 
-:global(.dark) .connectivity-dot.connectivity-green {
+html.dark .connectivity-dot.connectivity-green {
   background-color: #4ade80;
   box-shadow: 0 0 6px rgba(74, 222, 128, 0.6);
 }
 
-:global(.dark) .connectivity-dot.connectivity-yellow {
+html.dark .connectivity-dot.connectivity-yellow {
   background-color: #facc15;
   box-shadow: 0 0 6px rgba(250, 204, 21, 0.6);
 }
 
-:global(.dark) .connectivity-dot.connectivity-red {
+html.dark .connectivity-dot.connectivity-red {
   background-color: #f87171;
   box-shadow: 0 0 6px rgba(248, 113, 113, 0.6);
 }
 
-:global(.dark) .connectivity-dot.connectivity-gray {
+html.dark .connectivity-dot.connectivity-gray {
   background-color: #6b7280;
 }
 
@@ -3698,12 +3612,12 @@ const confirmDeleteCliTool = async () => {
   border-left: 3px solid #ef4444;
 }
 
-:global(.dark) .test-result.success {
+html.dark .test-result.success {
   background: rgba(34, 197, 94, 0.15);
   color: #4ade80;
 }
 
-:global(.dark) .test-result.error {
+html.dark .test-result.error {
   background: rgba(239, 68, 68, 0.15);
   color: #f87171;
 }
@@ -3940,34 +3854,34 @@ const confirmDeleteCliTool = async () => {
 }
 
 /* 暗色模式适配 */
-:global(.dark) .cli-tool-selector {
+html.dark .cli-tool-selector {
   background: var(--mac-surface);
   border-color: var(--mac-border);
 }
 
-:global(.dark) .config-file-item,
-:global(.dark) .proxy-injection-item {
+html.dark .config-file-item,
+html.dark .proxy-injection-item {
   background: rgba(255, 255, 255, 0.03);
   border-color: rgba(255, 255, 255, 0.08);
 }
 
-:global(.dark) .tool-select,
-:global(.dark) .config-format-select,
-:global(.dark) .target-file-select {
+html.dark .tool-select,
+html.dark .config-format-select,
+html.dark .target-file-select {
   background: rgba(255, 255, 255, 0.05);
   border-color: rgba(255, 255, 255, 0.1);
   color: var(--mac-text);
 }
 
-:global(.dark) .tool-select:hover,
-:global(.dark) .config-format-select:hover,
-:global(.dark) .target-file-select:hover {
+html.dark .tool-select:hover,
+html.dark .config-format-select:hover,
+html.dark .target-file-select:hover {
   border-color: rgba(255, 255, 255, 0.2);
 }
 
-:global(.dark) .tool-select option,
-:global(.dark) .config-format-select option,
-:global(.dark) .target-file-select option {
+html.dark .tool-select option,
+html.dark .config-format-select option,
+html.dark .target-file-select option {
   background: #242731;
   color: #f5f5f7;
 }
@@ -4015,7 +3929,7 @@ const confirmDeleteCliTool = async () => {
   white-space: nowrap;
 }
 
-:global(.dark) .direct-apply-btn.is-active {
+html.dark .direct-apply-btn.is-active {
   border-color: #34d399;
   background: rgba(52, 211, 153, 0.15);
   color: #34d399;
@@ -4035,7 +3949,7 @@ const confirmDeleteCliTool = async () => {
   box-shadow: 0 2px 4px rgba(16, 185, 129, 0.2);
 }
 
-:global(.dark) .current-use-badge {
+html.dark .current-use-badge {
   background: linear-gradient(135deg, #059669 0%, #047857 100%);
 }
 </style>

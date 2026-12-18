@@ -4,6 +4,9 @@
       <label class="editor-label">
         <span>{{ $t('components.provider.modelMapping.label') }}</span>
       </label>
+      <button type="button" class="examples-toggle" :aria-expanded="showExamples" @click="showExamples = !showExamples">
+        {{ locale.startsWith('zh') ? (showExamples ? '收起示例' : '查看示例') : (showExamples ? 'Hide examples' : 'Show examples') }}
+      </button>
     </div>
 
     <!-- 已添加的映射规则列表 -->
@@ -84,7 +87,7 @@
     </div>
 
     <!-- 映射示例和说明 -->
-    <div class="help-text">
+    <div v-if="showExamples" class="help-text">
       <p class="help-example">
         <strong>{{ $t('components.provider.modelMapping.examples.title') }}</strong>
       </p>
@@ -108,8 +111,12 @@
 
 <script setup lang="ts">
 import { ref, computed } from 'vue'
+import { useI18n } from 'vue-i18n'
 import BaseInput from './BaseInput.vue'
 import BaseButton from './BaseButton.vue'
+
+const { locale } = useI18n()
+const showExamples = ref(false)
 
 interface Props {
   modelValue?: Record<string, string>
@@ -135,13 +142,7 @@ const valueInputRef = ref<InstanceType<typeof BaseInput> | null>(null)
 const isWildcard = (text: string) => text.includes('*')
 
 const focusValueInput = () => {
-  // 当在 key 输入框按 Enter 时，聚焦到 value 输入框
-  if (valueInputRef.value) {
-    const inputElement = (valueInputRef.value as any).$el?.querySelector('input')
-    if (inputElement) {
-      inputElement.focus()
-    }
-  }
+  valueInputRef.value?.$el.focus()
 }
 
 const addMapping = () => {
@@ -149,12 +150,6 @@ const addMapping = () => {
   const value = newValue.value.trim()
 
   if (!key || !value) return
-
-  // 检查是否已存在相同的 key
-  if (props.modelValue && props.modelValue[key]) {
-    // 可以选择覆盖或提示用户
-    // 这里选择覆盖
-  }
 
   // 添加到映射列表
   const updated = { ...props.modelValue }
@@ -180,7 +175,7 @@ const removeMapping = (index: number) => {
 .model-mapping-editor {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 5px;
 }
 
 .editor-header {
@@ -189,21 +184,30 @@ const removeMapping = (index: number) => {
   justify-content: space-between;
 }
 
+.examples-toggle {
+  background: none;
+  border: 0;
+  color: var(--mac-accent);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 2px 0;
+}
+
 .editor-label {
   display: flex;
   align-items: center;
   gap: 6px;
   font-weight: 500;
   font-size: 0.875rem;
-  color: var(--foreground);
+  color: var(--mac-text);
 }
 
 .mapping-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 10px;
-  background-color: var(--background-secondary);
+  padding: 5px;
+  background-color: var(--mac-surface-strong);
   border-radius: 8px;
 }
 
@@ -213,14 +217,14 @@ const removeMapping = (index: number) => {
   justify-content: space-between;
   gap: 8px;
   padding: 8px 10px;
-  background-color: var(--background);
-  border: 1px solid var(--border);
+  background-color: var(--mac-surface);
+  border: 1px solid var(--mac-border);
   border-radius: 6px;
   transition: all 0.2s;
 }
 
 .mapping-row:hover {
-  background-color: var(--background-hover);
+  background-color: var(--mac-divider);
 }
 
 .mapping-content {
@@ -234,24 +238,24 @@ const removeMapping = (index: number) => {
 .mapping-key,
 .mapping-value {
   padding: 3px 7px;
-  background-color: var(--background-secondary);
-  border: 1px solid var(--border);
+  background-color: var(--mac-surface-strong);
+  border: 1px solid var(--mac-border);
   border-radius: 4px;
-  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
-  color: var(--foreground);
+  color: var(--mac-text);
   word-break: break-all;
 }
 
 .mapping-key.wildcard,
 .mapping-value.wildcard {
-  color: var(--accent-primary);
+  color: var(--mac-accent);
   font-weight: 500;
 }
 
 .mapping-arrow {
   flex-shrink: 0;
-  color: var(--foreground-muted);
+  color: var(--mac-text-secondary);
 }
 
 .mapping-remove {
@@ -261,7 +265,7 @@ const removeMapping = (index: number) => {
   padding: 4px;
   border: none;
   background: none;
-  color: var(--foreground-muted);
+  color: var(--mac-text-secondary);
   cursor: pointer;
   border-radius: 3px;
   flex-shrink: 0;
@@ -281,25 +285,26 @@ const removeMapping = (index: number) => {
 
 .mapping-input-row :deep(input) {
   flex: 1;
-  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  min-width: 0;
+  font-family: var(--font-mono);
 }
 
 .input-arrow {
   flex-shrink: 0;
-  color: var(--foreground-muted);
+  color: var(--mac-text-secondary);
 }
 
 .help-text {
   padding: 12px;
-  background-color: var(--background-secondary);
+  background-color: var(--mac-surface-strong);
   border-radius: 8px;
   font-size: 0.8125rem;
-  color: var(--foreground-muted);
+  color: var(--mac-text-secondary);
 }
 
 .help-example {
   margin-bottom: 8px;
-  color: var(--foreground);
+  color: var(--mac-text);
 }
 
 .help-list {
@@ -315,17 +320,17 @@ const removeMapping = (index: number) => {
 
 .help-list code {
   padding: 2px 6px;
-  background-color: var(--background);
-  border: 1px solid var(--border);
+  background-color: var(--mac-surface);
+  border: 1px solid var(--mac-border);
   border-radius: 4px;
-  font-family: 'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace;
+  font-family: var(--font-mono);
   font-size: 0.75rem;
-  color: var(--accent-primary);
+  color: var(--mac-accent);
 }
 
 .help-desc {
   font-size: 0.75rem;
-  color: var(--foreground-muted);
+  color: var(--mac-text-secondary);
   font-style: italic;
 }
 </style>

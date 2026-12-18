@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { ref, onMounted, computed } from 'vue'
 import { Call } from '@wailsio/runtime'
 import ListItem from '../Setting/ListRow.vue'
 import LanguageSwitcher from '../Setting/LanguageSwitcher.vue'
@@ -13,10 +12,9 @@ import { fetchConfigImportStatus, importFromPath, type ConfigImportStatus } from
 import { useI18n } from 'vue-i18n'
 import { extractErrorMessage } from '../../utils/error'
 
-const { t } = useI18n()
-const isWebRuntime = true
-
-const router = useRouter()
+const { t, locale } = useI18n()
+const zh = computed(() => locale.value.startsWith('zh'))
+const label = (key: string) => t('components.general.label.' + key)
 // 从 localStorage 读取缓存值作为初始值，避免加载时的视觉闪烁
 const getCachedValue = (key: string, defaultValue: boolean): boolean => {
   const cached = localStorage.getItem(`app-settings-${key}`)
@@ -97,10 +95,6 @@ const importStatus = ref<ConfigImportStatus | null>(null)
 const importPath = ref('')
 const importing = ref(false)
 const importLoading = ref(true)
-
-const goBack = () => {
-  router.push('/')
-}
 
 const normalizeBudgetForecastMethod = (value: string) => {
   const trimmed = value?.trim()
@@ -536,436 +530,261 @@ onMounted(async () => {
 
 <template>
   <div class="main-shell general-shell">
-    <div class="global-actions">
-      <p class="global-eyebrow">{{ $t('components.general.title.application') }}</p>
-      <button class="ghost-icon" :aria-label="$t('components.general.buttons.back')" @click="goBack">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path
-            d="M15 18l-6-6 6-6"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.5"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
-    </div>
-
     <div class="general-page">
-      <CollapsibleSection
-        :title="$t('components.general.title.application')"
-        storage-key="application"
-        :default-collapsed="false"
-      >
-          <ListItem :label="$t('components.general.label.heatmap')">
-            <label class="mac-switch">
-              <input
-                type="checkbox"
-                :disabled="settingsLoading || saveBusy"
-                v-model="heatmapEnabled"
-                @change="persistAppSettings"
-              />
-              <span></span>
-            </label>
-          </ListItem>
-          <ListItem v-if="!isWebRuntime" :label="$t('components.general.label.autoStart')">
-            <label class="mac-switch">
-              <input
-                type="checkbox"
-                :disabled="settingsLoading || saveBusy"
-                v-model="autoStartEnabled"
-                @change="persistAppSettings"
-              />
-              <span></span>
-            </label>
-          </ListItem>
-          <ListItem :label="$t('components.general.label.switchNotify')">
-            <div class="toggle-with-hint">
-              <label class="mac-switch">
-                <input
-                  type="checkbox"
-                  :disabled="settingsLoading || saveBusy"
-                  v-model="switchNotifyEnabled"
-                  @change="persistAppSettings"
-                />
-                <span></span>
-              </label>
-              <span class="hint-text">{{ $t('components.general.label.switchNotifyHint') }}</span>
-            </div>
-          </ListItem>
-          <div v-if="switchNotifyEnabled" class="notification-webhook-settings">
-            <div class="notification-field">
-              <label class="notification-label" for="notification-webhook-url">
-                {{ $t('components.general.label.notificationWebhookUrl') }}
-              </label>
-              <div class="notification-control">
-                <input
-                  id="notification-webhook-url"
-                  v-model="notificationWebhookUrl"
-                  type="url"
-                  class="mac-input notification-input"
-                  :placeholder="$t('components.general.placeholder.notificationWebhookUrl')"
-                  :disabled="settingsLoading || saveBusy"
-                  @blur="persistAppSettings"
-                />
-                <span class="field-hint">{{ $t('components.general.hint.notificationWebhookUrl') }}</span>
-              </div>
-            </div>
-            <div class="notification-field">
-              <label class="notification-label" for="notification-webhook-method">
-                {{ $t('components.general.label.notificationWebhookMethod') }}
-              </label>
-              <div class="notification-control">
-                <select
-                  id="notification-webhook-method"
-                  v-model="notificationWebhookMethod"
-                  class="mac-select notification-method-select"
-                  :disabled="settingsLoading || saveBusy"
-                  @change="persistAppSettings">
-                  <option value="POST">POST</option>
-                  <option value="PUT">PUT</option>
-                  <option value="PATCH">PATCH</option>
-                  <option value="GET">GET</option>
-                </select>
-              </div>
-            </div>
-            <div class="notification-field">
-              <label class="notification-label" for="notification-webhook-headers">
-                {{ $t('components.general.label.notificationWebhookHeaders') }}
-              </label>
-              <div class="notification-control">
-                <textarea
-                  id="notification-webhook-headers"
-                  v-model="notificationWebhookHeaders"
-                  class="mac-input notification-textarea"
-                  rows="2"
-                  spellcheck="false"
-                  :placeholder="notificationWebhookHeadersPlaceholder"
-                  :disabled="settingsLoading || saveBusy"
-                  @blur="persistAppSettings"
-                ></textarea>
-                <span class="field-hint">{{ $t('components.general.hint.notificationWebhookHeaders') }}</span>
-              </div>
-            </div>
-            <div class="notification-field">
-              <label class="notification-label" for="notification-webhook-body">
-                {{ $t('components.general.label.notificationWebhookBody') }}
-              </label>
-              <div class="notification-control">
-                <textarea
-                  id="notification-webhook-body"
-                  v-model="notificationWebhookBody"
-                  class="mac-input notification-textarea notification-body-textarea"
-                  rows="3"
-                  spellcheck="false"
-                  :placeholder="notificationWebhookBodyPlaceholder"
-                  :disabled="settingsLoading || saveBusy"
-                  @blur="persistAppSettings"
-                ></textarea>
-                <span class="field-hint">{{ $t('components.general.hint.notificationWebhookBody') }}</span>
-              </div>
-            </div>
-            <div class="notification-actions">
-              <button
-                type="button"
-                class="primary-btn"
-                :disabled="settingsLoading || saveBusy"
-                @click="persistAppSettings">
-                {{ saveBusy ? $t('components.general.label.saving') : $t('components.general.label.saveNotificationWebhook') }}
-              </button>
-              <button
-                type="button"
-                class="secondary-btn"
-                :disabled="settingsLoading || saveBusy || testingWebhookNotification"
-                @click="sendTestNotificationWebhook">
-                {{ testingWebhookNotification ? $t('components.general.label.testingNotificationWebhook') : $t('components.general.label.testNotificationWebhook') }}
-              </button>
-            </div>
-          </div>
-          <ListItem :label="$t('components.general.label.roundRobin')">
-            <div class="toggle-with-hint">
-              <label class="mac-switch">
-                <input
-                  type="checkbox"
-                  :disabled="settingsLoading || saveBusy"
-                  v-model="roundRobinEnabled"
-                  @change="persistAppSettings"
-                />
-                <span></span>
-              </label>
-              <span class="hint-text">{{ $t('components.general.label.roundRobinHint') }}</span>
-            </div>
-          </ListItem>
-      </CollapsibleSection>
-
-      <CollapsibleSection
-        :title="$t('components.general.title.codexDegradation')"
-        storage-key="codexDegradation"
-      >
-        <ListItem :label="$t('components.general.label.codexPreflightModelGuardEnabled')">
-          <div class="toggle-with-hint">
-            <label class="mac-switch">
-              <input
-                type="checkbox"
-                :disabled="settingsLoading || saveBusy"
-                v-model="codexPreflightModelGuardEnabled"
-                @change="persistAppSettings"
-              />
-              <span></span>
-            </label>
-            <span class="hint-text">{{ $t('components.general.label.codexPreflightModelGuardEnabledHint') }}</span>
-          </div>
-        </ListItem>
-        <ListItem :label="$t('components.general.label.codexSentinelEnabled')">
-          <div class="toggle-with-hint">
-            <label class="mac-switch">
-              <input
-                type="checkbox"
-                :disabled="settingsLoading || saveBusy"
-                v-model="codexSentinelEnabled"
-                @change="persistAppSettings"
-              />
-              <span></span>
-            </label>
-            <span class="hint-text">{{ $t('components.general.label.codexSentinelEnabledHint') }}</span>
-          </div>
-        </ListItem>
-        <ListItem :label="$t('components.general.label.codexSentinelTriggerCount')">
-          <div class="toggle-with-hint">
-            <select
-              class="mac-select"
-              :disabled="settingsLoading || saveBusy || !codexSentinelEnabled"
-              v-model.number="codexSentinelTriggerCount"
-              @change="persistAppSettings"
-            >
-              <option v-for="n in 5" :key="n" :value="n">{{ n }}</option>
-            </select>
-            <span class="hint-text">{{ $t('components.general.label.codexSentinelTriggerCountHint') }}</span>
-          </div>
-        </ListItem>
-        <ListItem :label="$t('components.general.label.codexSentinelAutoQuarantine')">
-          <div class="toggle-with-hint">
-            <label class="mac-switch">
-              <input
-                type="checkbox"
-                :disabled="settingsLoading || saveBusy || !codexSentinelEnabled"
-                v-model="codexSentinelAutoQuarantine"
-                @change="persistAppSettings"
-              />
-              <span></span>
-            </label>
-            <span class="hint-text">{{ $t('components.general.label.codexSentinelAutoQuarantineHint') }}</span>
-          </div>
-        </ListItem>
-        <ListItem :label="$t('components.general.label.codexSentinelQuarantineMinutes')">
-          <div class="toggle-with-hint">
-            <input
-              type="number"
-              class="mac-input"
-              min="5"
-              max="4320"
-              :disabled="settingsLoading || saveBusy || !codexSentinelEnabled || !codexSentinelAutoQuarantine"
-              v-model.number="codexSentinelQuarantineMinutes"
+      <h1>{{ zh ? '系统设置' : 'System settings' }}</h1>
+      <CollapsibleSection :title="zh ? '常规与外观' : 'General and appearance'" storage-key="appearance" :default-collapsed="false">
+        <ListItem :label="label('heatmap')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('heatmap')"
+              type="checkbox"
+              :disabled="settingsLoading || saveBusy"
+              v-model="heatmapEnabled"
               @change="persistAppSettings"
             />
-            <span class="hint-text">{{ $t('components.general.label.codexSentinelQuarantineMinutesHint') }}</span>
-          </div>
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('language')">
+          <LanguageSwitcher />
+        </ListItem>
+        <ListItem :label="label('theme')">
+          <ThemeSetting />
         </ListItem>
       </CollapsibleSection>
 
-      <CollapsibleSection
-        :title="$t('components.general.title.codexTrace')"
-        storage-key="codexTrace"
-      >
-        <ListItem :label="$t('components.general.label.codexTrace')">
-          <div class="toggle-with-hint">
-            <label class="mac-switch">
-              <input
-                type="checkbox"
-                :disabled="settingsLoading || saveBusy"
-                v-model="codexTraceEnabled"
-                @change="persistAppSettings"
-              />
-              <span></span>
-            </label>
-            <span class="hint-text">{{ $t('components.general.label.codexTraceHint') }}</span>
-          </div>
+      <CollapsibleSection :title="zh ? '调度与故障拉黑' : 'Routing and blacklisting'" storage-key="routing" :default-collapsed="false">
+        <ListItem :label="label('roundRobin')" :tip="label('roundRobinHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('roundRobin')"
+              type="checkbox"
+              :disabled="settingsLoading || saveBusy"
+              v-model="roundRobinEnabled"
+              @change="persistAppSettings"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('enableBlacklist')" :tip="label('enableBlacklistHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('enableBlacklist')"
+              type="checkbox"
+              :disabled="blacklistLoading || blacklistSaving"
+              v-model="blacklistEnabled"
+              @change="toggleBlacklist"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('enableLevelBlacklist')" :tip="label('enableLevelBlacklistHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('enableLevelBlacklist')"
+              type="checkbox"
+              :disabled="blacklistLoading || blacklistSaving"
+              v-model="levelBlacklistEnabled"
+              @change="toggleLevelBlacklist"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('blacklistThreshold')">
+          <select :aria-label="label('blacklistThreshold')"
+            v-model.number="blacklistThreshold"
+            :disabled="blacklistLoading || blacklistSaving"
+            class="mac-select">
+            <option v-for="n in 9" :key="n" :value="n">{{ n }} {{ label('times') }}</option>
+          </select>
+        </ListItem>
+        <ListItem :label="label('blacklistDuration')">
+          <select :aria-label="label('blacklistDuration')"
+            v-model.number="blacklistDuration"
+            :disabled="blacklistLoading || blacklistSaving"
+            class="mac-select">
+            <option v-for="n in [5, 15, 30, 60]" :key="n" :value="n">{{ n }} {{ label('minutes') }}</option>
+          </select>
+          <button class="btn btn-primary" :disabled="blacklistLoading || blacklistSaving" @click="saveBlacklistSettings">
+            {{ label(blacklistSaving ? 'saving' : 'save') }}
+          </button>
         </ListItem>
       </CollapsibleSection>
 
-      <CollapsibleSection
-        :title="$t('components.general.title.logsPolling')"
-        storage-key="logsPolling"
-      >
-          <ListItem :label="$t('components.general.label.logsRefreshInterval')">
-            <div class="toggle-with-hint">
-              <input
-                type="number"
-                class="mac-input"
-                min="1"
-                max="600"
-                :disabled="settingsLoading || saveBusy"
-                v-model.number="logRefreshIntervalSec"
-                @change="persistAppSettings"
-              />
-              <span class="hint-text">{{ $t('components.general.label.logsRefreshIntervalHint') }}</span>
-            </div>
-          </ListItem>
-          <ListItem :label="$t('components.general.label.logsFastRefreshInterval')">
-            <div class="toggle-with-hint">
-              <input
-                type="number"
-                class="mac-input"
-                min="1"
-                max="60"
-                :disabled="settingsLoading || saveBusy"
-                v-model.number="logFastRefreshIntervalSec"
-                @change="persistAppSettings"
-              />
-              <span class="hint-text">{{ $t('components.general.label.logsFastRefreshIntervalHint') }}</span>
-            </div>
-          </ListItem>
+      <CollapsibleSection :title="t('components.general.title.codexDegradation')" storage-key="codexDegradation" :default-collapsed="false">
+        <ListItem :label="label('codexPreflightModelGuardEnabled')" :tip="label('codexPreflightModelGuardEnabledHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('codexPreflightModelGuardEnabled')"
+              type="checkbox"
+              :disabled="settingsLoading || saveBusy"
+              v-model="codexPreflightModelGuardEnabled"
+              @change="persistAppSettings"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('codexSentinelEnabled')" :tip="label('codexSentinelEnabledHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('codexSentinelEnabled')"
+              type="checkbox"
+              :disabled="settingsLoading || saveBusy"
+              v-model="codexSentinelEnabled"
+              @change="persistAppSettings"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('codexSentinelTriggerCount')" :tip="label('codexSentinelTriggerCountHint')">
+          <select :aria-label="label('codexSentinelTriggerCount')"
+            class="mac-select"
+            :disabled="settingsLoading || saveBusy || !codexSentinelEnabled"
+            v-model.number="codexSentinelTriggerCount"
+            @change="persistAppSettings"
+          >
+            <option v-for="n in 5" :key="n" :value="n">{{ n }}</option>
+          </select>
+        </ListItem>
+        <ListItem :label="label('codexSentinelAutoQuarantine')" :tip="label('codexSentinelAutoQuarantineHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('codexSentinelAutoQuarantine')"
+              type="checkbox"
+              :disabled="settingsLoading || saveBusy || !codexSentinelEnabled"
+              v-model="codexSentinelAutoQuarantine"
+              @change="persistAppSettings"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('codexSentinelQuarantineMinutes')" :tip="label('codexSentinelQuarantineMinutesHint')">
+          <input :aria-label="label('codexSentinelQuarantineMinutes')"
+            type="number"
+            class="base-input"
+            min="5"
+            max="4320"
+            :disabled="settingsLoading || saveBusy || !codexSentinelEnabled || !codexSentinelAutoQuarantine"
+            v-model.number="codexSentinelQuarantineMinutes"
+            @change="persistAppSettings"
+          />
+        </ListItem>
       </CollapsibleSection>
 
-      <CollapsibleSection
-        :title="$t('components.general.title.connectivity')"
-        storage-key="connectivity"
-      >
-        <ListItem :label="$t('components.general.label.autoConnectivityTest')">
-          <div class="toggle-with-hint">
-            <label class="mac-switch">
-              <input
-                type="checkbox"
-                :disabled="settingsLoading || saveBusy"
-                v-model="autoConnectivityTestEnabled"
-                @change="persistAppSettings"
-              />
-              <span></span>
-            </label>
-            <span class="hint-text">{{ $t('components.general.label.autoConnectivityTestHint') }}</span>
-          </div>
+      <CollapsibleSection :title="zh ? '异常通知与 Webhook' : 'Alerts and webhook'" storage-key="notifications">
+        <ListItem :label="label('switchNotify')" :tip="label('switchNotifyHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('switchNotify')"
+              type="checkbox"
+              :disabled="settingsLoading || saveBusy"
+              v-model="switchNotifyEnabled"
+              @change="persistAppSettings"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <template v-if="switchNotifyEnabled">
+          <ListItem class="webhook" :label="label('notificationWebhookUrl')" :tip="t('components.general.hint.notificationWebhookUrl')">
+            <select v-model="notificationWebhookMethod" class="mac-select" :aria-label="label('notificationWebhookMethod')" :disabled="settingsLoading || saveBusy">
+              <option v-for="method in ['POST', 'PUT', 'PATCH', 'GET']" :key="method">{{ method }}</option>
+            </select>
+            <input v-model="notificationWebhookUrl" type="url" class="base-input" :aria-label="label('notificationWebhookUrl')"
+              :placeholder="t('components.general.placeholder.notificationWebhookUrl')" :disabled="settingsLoading || saveBusy" />
+            <button class="btn btn-outline" :disabled="settingsLoading || saveBusy || testingWebhookNotification" @click="sendTestNotificationWebhook">
+              {{ testingWebhookNotification ? label('testingNotificationWebhook') : (zh ? '测试推送' : 'Send test') }}
+            </button>
+            <button class="btn btn-primary" :disabled="settingsLoading || saveBusy" @click="persistAppSettings">
+              {{ label(saveBusy ? 'saving' : 'save') }}
+            </button>
+          </ListItem>
+          <details>
+            <summary>{{ zh ? '高级请求头与请求体模板' : 'Advanced headers and body template' }}</summary>
+            <ListItem class="webhook" :label="label('notificationWebhookHeaders')" :tip="t('components.general.hint.notificationWebhookHeaders')">
+              <textarea v-model="notificationWebhookHeaders" class="base-textarea" rows="3" spellcheck="false"
+                :placeholder="notificationWebhookHeadersPlaceholder" :disabled="settingsLoading || saveBusy" />
+            </ListItem>
+            <ListItem class="webhook" :label="label('notificationWebhookBody')" :tip="t('components.general.hint.notificationWebhookBody')">
+              <textarea v-model="notificationWebhookBody" class="base-textarea" rows="4" spellcheck="false"
+                :placeholder="notificationWebhookBodyPlaceholder" :disabled="settingsLoading || saveBusy" />
+            </ListItem>
+          </details>
+        </template>
+      </CollapsibleSection>
+
+      <CollapsibleSection :title="zh ? '监控、追踪与日志轮询' : 'Monitoring, tracing and log polling'" storage-key="monitoring">
+        <ListItem :label="label('autoConnectivityTest')" :tip="label('autoConnectivityTestHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('autoConnectivityTest')"
+              type="checkbox"
+              :disabled="settingsLoading || saveBusy"
+              v-model="autoConnectivityTestEnabled"
+              @change="persistAppSettings"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('codexTrace')" :tip="label('codexTraceHint')">
+          <label class="mac-switch sm">
+            <input :aria-label="label('codexTrace')"
+              type="checkbox"
+              :disabled="settingsLoading || saveBusy"
+              v-model="codexTraceEnabled"
+              @change="persistAppSettings"
+            />
+            <span></span>
+          </label>
+        </ListItem>
+        <ListItem :label="label('logsRefreshInterval')" :tip="label('logsRefreshIntervalHint')">
+          <input :aria-label="label('logsRefreshInterval')"
+            type="number"
+            class="base-input"
+            min="1"
+            max="600"
+            :disabled="settingsLoading || saveBusy"
+            v-model.number="logRefreshIntervalSec"
+            @change="persistAppSettings"
+          />
+        </ListItem>
+        <ListItem :label="label('logsFastRefreshInterval')" :tip="label('logsFastRefreshIntervalHint')">
+          <input :aria-label="label('logsFastRefreshInterval')"
+            type="number"
+            class="base-input"
+            min="1"
+            max="60"
+            :disabled="settingsLoading || saveBusy"
+            v-model.number="logFastRefreshIntervalSec"
+            @change="persistAppSettings"
+          />
         </ListItem>
       </CollapsibleSection>
 
       <SecuritySettings />
 
-      <CollapsibleSection
-        :title="$t('components.general.title.blacklist')"
-        storage-key="blacklist"
-      >
-          <ListItem :label="$t('components.general.label.enableBlacklist')">
-            <div class="toggle-with-hint">
-              <label class="mac-switch">
-                <input
-                  type="checkbox"
-                  :disabled="blacklistLoading || blacklistSaving"
-                  v-model="blacklistEnabled"
-                  @change="toggleBlacklist"
-                />
-                <span></span>
-              </label>
-              <span class="hint-text">{{ $t('components.general.label.enableBlacklistHint') }}</span>
-            </div>
-          </ListItem>
-          <ListItem :label="$t('components.general.label.enableLevelBlacklist')">
-            <div class="toggle-with-hint">
-              <label class="mac-switch">
-                <input
-                  type="checkbox"
-                  :disabled="blacklistLoading || blacklistSaving"
-                  v-model="levelBlacklistEnabled"
-                  @change="toggleLevelBlacklist"
-                />
-                <span></span>
-              </label>
-              <span class="hint-text">{{ $t('components.general.label.enableLevelBlacklistHint') }}</span>
-            </div>
-          </ListItem>
-          <ListItem :label="$t('components.general.label.blacklistThreshold')">
-            <select
-              v-model.number="blacklistThreshold"
-              :disabled="blacklistLoading || blacklistSaving"
-              class="mac-select">
-              <option :value="1">1 {{ $t('components.general.label.times') }}</option>
-              <option :value="2">2 {{ $t('components.general.label.times') }}</option>
-              <option :value="3">3 {{ $t('components.general.label.times') }}</option>
-              <option :value="4">4 {{ $t('components.general.label.times') }}</option>
-              <option :value="5">5 {{ $t('components.general.label.times') }}</option>
-              <option :value="6">6 {{ $t('components.general.label.times') }}</option>
-              <option :value="7">7 {{ $t('components.general.label.times') }}</option>
-              <option :value="8">8 {{ $t('components.general.label.times') }}</option>
-              <option :value="9">9 {{ $t('components.general.label.times') }}</option>
-            </select>
-          </ListItem>
-          <ListItem :label="$t('components.general.label.blacklistDuration')">
-            <select
-              v-model.number="blacklistDuration"
-              :disabled="blacklistLoading || blacklistSaving"
-              class="mac-select">
-              <option :value="5">5 {{ $t('components.general.label.minutes') }}</option>
-              <option :value="15">15 {{ $t('components.general.label.minutes') }}</option>
-              <option :value="30">30 {{ $t('components.general.label.minutes') }}</option>
-              <option :value="60">60 {{ $t('components.general.label.minutes') }}</option>
-            </select>
-          </ListItem>
-          <ListItem :label="$t('components.general.label.saveBlacklist')">
-            <button
-              @click="saveBlacklistSettings"
-              :disabled="blacklistLoading || blacklistSaving"
-              class="primary-btn">
-              {{ blacklistSaving ? $t('components.general.label.saving') : $t('components.general.label.save') }}
-            </button>
-          </ListItem>
-      </CollapsibleSection>
-
-      <CollapsibleSection
-        :title="$t('components.general.title.dataImport')"
-        storage-key="dataImport"
-      >
-          <ListItem :label="$t('components.general.import.configPath')">
-            <input
-              type="text"
-              v-model="importPath"
-              :placeholder="$t('components.general.import.pathPlaceholder')"
-              class="mac-input import-path-input"
-            />
-          </ListItem>
-          <ListItem :label="$t('components.general.import.status')">
-            <span class="info-text" v-if="importLoading">
-              {{ $t('components.general.import.loading') }}
-            </span>
-            <span class="info-text" v-else-if="importStatus?.config_exists">
-              {{ $t('components.general.import.configFound') }}
-              <span v-if="importStatus.pending_provider_count > 0">
-                ({{ $t('components.general.import.pendingCount', {
-                  providers: importStatus.pending_provider_count,
-                }) }})
-              </span>
-            </span>
-            <span class="info-text warning" v-else-if="importStatus">
-              {{ $t('components.general.import.configNotFound') }}
-            </span>
-          </ListItem>
-          <ListItem :label="$t('components.general.import.action')">
-            <button
-              @click="handleImport"
-              :disabled="importing || !importPath.trim()"
-              class="action-btn">
-              {{ importing ? $t('components.general.import.importing') : $t('components.general.import.importBtn') }}
-            </button>
-          </ListItem>
-      </CollapsibleSection>
-
-      <CollapsibleSection
-        :title="$t('components.general.title.exterior')"
-        storage-key="exterior"
-      >
-        <ListItem :label="$t('components.general.label.language')">
-          <LanguageSwitcher />
+      <CollapsibleSection :title="zh ? '配置迁移导入' : 'Import configuration'" :default-collapsed="true">
+        <ListItem :label="$t('components.general.import.configPath')">
+          <input
+            type="text"
+            v-model="importPath"
+            :placeholder="$t('components.general.import.pathPlaceholder')"
+            class="base-input import-path-input"
+          />
         </ListItem>
-        <ListItem :label="$t('components.general.label.theme')">
-          <ThemeSetting />
+        <ListItem :label="$t('components.general.import.status')">
+          <span class="info-text" v-if="importLoading">
+            {{ $t('components.general.import.loading') }}
+          </span>
+          <span class="info-text" v-else-if="importStatus?.config_exists">
+            {{ $t('components.general.import.configFound') }}
+            <span v-if="importStatus.pending_provider_count > 0">
+              ({{ $t('components.general.import.pendingCount', {
+                providers: importStatus.pending_provider_count,
+              }) }})
+            </span>
+          </span>
+          <span class="info-text warning" v-else-if="importStatus">
+            {{ $t('components.general.import.configNotFound') }}
+          </span>
+        </ListItem>
+        <ListItem :label="$t('components.general.import.action')">
+          <button
+            @click="handleImport"
+            :disabled="importing || !importPath.trim()"
+            class="action-btn">
+            {{ importing ? $t('components.general.import.importing') : $t('components.general.import.importBtn') }}
+          </button>
         </ListItem>
       </CollapsibleSection>
     </div>
@@ -973,196 +792,23 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.mac-input {
-  padding: 6px 12px;
-  border: 1px solid var(--mac-border);
-  border-radius: 6px;
-  background: var(--mac-surface);
-  color: var(--mac-text);
-  font-size: 13px;
-  font-family: monospace;
-  min-width: 160px;
-  transition: border-color 0.2s;
-}
-
-.mac-input:focus {
-  outline: none;
-  border-color: var(--mac-accent);
-}
-
-.panel-title {
-  margin: 0;
-  padding: 12px 18px 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--mac-text-secondary);
-  letter-spacing: 0.02em;
-  border-bottom: 1px solid var(--mac-divider);
-}
-
-.mac-panel + .mac-panel {
-  margin-top: 12px;
-}
-
-.toggle-with-hint {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-}
-
-.hint-text {
-  font-size: 11px;
-  color: var(--mac-text-secondary);
-  line-height: 1.4;
-  max-width: 320px;
-  text-align: right;
-  white-space: normal;
-}
-
-:global(.dark) .hint-text {
-  color: rgba(255, 255, 255, 0.5);
-}
-
-.budget-input {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.budget-input-field {
-  width: 140px;
-}
-
-.budget-time-input {
-  width: 140px;
-}
-
-.budget-select {
-  width: 160px;
-}
-
-.budget-unit {
-  font-size: 12px;
-  color: var(--mac-text-secondary);
-}
-
-.import-path-input {
-  width: 280px;
-  font-size: 12px;
-}
-
-.info-text.warning {
-  color: var(--mac-text-warning, #e67e22);
-}
-
-.notification-webhook-settings {
-  border-top: 1px solid var(--mac-divider);
-  display: grid;
-  gap: 12px;
-  padding: 14px 18px 16px;
-}
-
-.notification-field {
-  display: grid;
-  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
-}
-
-.notification-label {
-  color: var(--mac-text);
-  font-size: 0.88rem;
-  font-weight: 600;
-  line-height: 30px;
-}
-
-.notification-control {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.notification-input,
-.notification-textarea {
-  width: 100%;
-  min-width: 0;
-  box-sizing: border-box;
-}
-
-.notification-textarea {
-  line-height: 1.45;
-  min-height: 58px;
-  resize: vertical;
-}
-
-.notification-body-textarea {
-  min-height: 86px;
-}
-
-.notification-method-select {
-  width: 140px;
-}
-
-.field-hint {
-  color: var(--mac-text-secondary);
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.notification-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-:global(.dark) .info-text.warning {
-  color: #f39c12;
-}
-
-:global(.dark) .mac-input {
-  background: var(--mac-surface-strong);
-}
-
+h1 { margin: 0; color: var(--mac-text); font-size: 18px; font-weight: 600; }
+.general-page :deep(.mac-list-row) { box-sizing: border-box; padding-block: 4px; }
+input[type="number"] { width: 120px; }
+.webhook :deep(.mac-list-control) { flex: 1; min-width: 0; }
+.webhook .mac-select { min-width: 90px; }
+.webhook input { flex: 1; min-width: 0; }
+.webhook textarea { font-family: var(--font-mono); }
+details { border-top: 1px solid var(--mac-divider); }
+summary { cursor: pointer; padding: 10px 14px; font-size: 13px; }
+.import-path-input { width: min(440px, 55vw); }
+.info-text { font-size: 12px; color: var(--mac-text-secondary); }
+.info-text.warning { color: #b45309; }
+html.dark .info-text.warning { color: #fbbf24; }
 @media (max-width: 720px) {
-  .notification-field {
-    grid-template-columns: 1fr;
-    gap: 6px;
-  }
-
-  .notification-label {
-    line-height: 1.3;
-  }
-
-  .toggle-with-hint {
-    align-items: flex-start;
-  }
-
-  .hint-text {
-    text-align: left;
-  }
-}
-
-/* 移动端 (≤768px)：固定宽度输入/选择框全宽，表单单列 */
-@media (max-width: 768px) {
-  .notification-field {
-    grid-template-columns: 1fr;
-    gap: 6px;
-  }
-
-  :deep(.mac-input),
-  :deep(.mac-select),
-  input[type="text"],
-  input[type="url"],
-  input[type="number"],
-  textarea,
-  select {
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
-    box-sizing: border-box;
-  }
+  .webhook { flex-direction: column; align-items: stretch; gap: 6px; }
+  .webhook :deep(.mac-list-control) { flex-wrap: wrap; }
+  .webhook input { flex-basis: calc(100% - 110px); }
+  .general-page :deep(.mac-list-control) { flex-shrink: 1; min-width: 0; }
 }
 </style>
