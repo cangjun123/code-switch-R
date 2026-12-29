@@ -152,6 +152,9 @@ type Provider struct {
 	// 可选的共享并发组名：非空时跨平台/跨渠道同名组共用同一个并发池
 	ConcurrencyGroup string `json:"concurrencyGroup,omitempty"`
 
+	// 计费折算倍率（可选）：nil 表示按官方 1.0x 原价统计；0 表示包月订阅零边际成本；如 0.016 表示按官方价 1.6% 统计实付
+	CostMultiplier *float64 `json:"costMultiplier,omitempty"`
+
 	// ========== 旧字段（已废弃，仅用于读取迁移） ==========
 	// 这些字段在保存时不再写入，但读取时会自动迁移到新字段
 

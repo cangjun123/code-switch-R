@@ -84,8 +84,24 @@ func codexClampedAttributionTokens(payload []byte) int {
 }
 
 func codexSentinelEligible(model string) bool {
-	model = strings.ToLower(model)
-	return !strings.Contains(model, "luna") && !strings.Contains(model, "mini") && !strings.Contains(model, "reserve")
+	model = strings.ToLower(strings.TrimSpace(model))
+	if i := strings.LastIndex(model, "/"); i >= 0 {
+		model = model[i+1:]
+	}
+	if model == "" {
+		return false
+	}
+	for _, excluded := range []string{"luna", "mini", "reserve", "nano", "flash", "image", "audio", "realtime", "tts", "transcribe", "embedding"} {
+		if strings.Contains(model, excluded) {
+			return false
+		}
+	}
+	return strings.HasPrefix(model, "gpt-5") ||
+		strings.HasPrefix(model, "gpt-6") ||
+		strings.HasPrefix(model, "o1") ||
+		strings.HasPrefix(model, "o3") ||
+		strings.HasPrefix(model, "o4") ||
+		strings.HasPrefix(model, "codex")
 }
 
 func (s *CodexSentinel) report(provider Provider, model, reason string, threshold int) {

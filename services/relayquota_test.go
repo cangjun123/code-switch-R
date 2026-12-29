@@ -217,8 +217,8 @@ func TestRelayQuotaBuiltinPricesCanBeOverriddenAndRestored(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list built-in prices: %v", err)
 	}
-	if len(prices) != 14 {
-		t.Fatalf("expected exactly 14 curated OpenAI price list entries, got %d entries: %+v", len(prices), prices)
+	if len(prices) != 17 {
+		t.Fatalf("expected exactly 17 curated OpenAI price list entries, got %d entries: %+v", len(prices), prices)
 	}
 	builtin := relayQuotaTestFindPrice(prices, model)
 	if builtin == nil || builtin.Source != "builtin" || builtin.Input != "1" || builtin.CachedInput != "0.1" || builtin.Output != "6" || builtin.ReasoningOutput != "6" {

@@ -12,13 +12,59 @@ import (
 // Snapshot prices once per query so an admin edit cannot mix prices within a
 // result, and no nested DB queries are needed while reading request_log rows.
 type logCostCalculator struct {
-	pricing *modelpricing.Service
-	custom  map[string]relayModelPriceRecord
-	deleted map[string]bool
+	pricing     *modelpricing.Service
+	custom      map[string]relayModelPriceRecord
+	deleted     map[string]bool
+	multipliers map[string]float64
+}
+
+func providerMultiplierKey(platform, provider string) string {
+	return normalizeConcurrencyPlatform(platform) + "\x00" + strings.ToLower(strings.TrimSpace(provider))
+}
+
+func loadProviderCostMultipliers(ps *ProviderService) map[string]float64 {
+	result := make(map[string]float64)
+	if ps == nil {
+		ps = NewProviderService()
+	}
+	for _, kind := range []string{ProviderKindClaude, ProviderKindCodex, ProviderKindGPTImage} {
+		providers, err := ps.LoadProviders(kind)
+		if err != nil {
+			continue
+		}
+		for _, p := range providers {
+			if p.CostMultiplier == nil {
+				continue
+			}
+			mult := *p.CostMultiplier
+			if mult < 0 {
+				mult = 0
+			}
+			result[providerMultiplierKey(kind, p.Name)] = mult
+		}
+	}
+	if gs := NewGeminiService(""); gs != nil {
+		for _, p := range gs.GetProviders() {
+			if p.CostMultiplier == nil {
+				continue
+			}
+			mult := *p.CostMultiplier
+			if mult < 0 {
+				mult = 0
+			}
+			result[providerMultiplierKey(ProviderKindGemini, p.Name)] = mult
+		}
+	}
+	return result
 }
 
 func (ls *LogService) costCalculator() (*logCostCalculator, error) {
-	c := &logCostCalculator{pricing: ls.pricing, custom: map[string]relayModelPriceRecord{}, deleted: map[string]bool{}}
+	c := &logCostCalculator{
+		pricing:     ls.pricing,
+		custom:      map[string]relayModelPriceRecord{},
+		deleted:     map[string]bool{},
+		multipliers: loadProviderCostMultipliers(ls.providers),
+	}
 	db, err := xdb.DB("default")
 	if err != nil {
 		return nil, err
@@ -86,9 +132,66 @@ func requestLogUsage(entry *ReqeustLog) modelpricing.UsageSnapshot {
 	return u
 }
 
+func (c *logCostCalculator) lookupMultiplier(platform, provider string) (float64, bool) {
+	if len(c.multipliers) == 0 || strings.TrimSpace(provider) == "" {
+		return 1, false
+	}
+	if mult, ok := c.multipliers[providerMultiplierKey(platform, provider)]; ok {
+		return mult, true
+	}
+	return 1, false
+}
+
+func (c *logCostCalculator) lookupCustomPrice(model string) (relayModelPriceRecord, bool) {
+	if p, ok := c.custom[model]; ok {
+		return p, true
+	}
+	if base, ok := modelpricing.ReasoningBaseModel(model); ok {
+		if p, found := c.custom[base]; found {
+			return p, true
+		}
+	}
+	return relayModelPriceRecord{}, false
+}
+
+func (c *logCostCalculator) isDeletedModel(model string) bool {
+	if c.deleted[model] {
+		return true
+	}
+	if base, ok := modelpricing.ReasoningBaseModel(model); ok && c.deleted[base] {
+		return true
+	}
+	return false
+}
+
+func applyCostMultiplier(cost modelpricing.CostBreakdown, mult float64, hasMult bool) modelpricing.CostBreakdown {
+	if !cost.HasPricing {
+		return cost
+	}
+	if cost.OfficialCost == 0 {
+		cost.OfficialCost = cost.TotalCost
+	}
+	if !hasMult {
+		return cost
+	}
+	if mult < 0 {
+		mult = 0
+	}
+	cost.InputCost *= mult
+	cost.OutputCost *= mult
+	cost.ReasoningCost *= mult
+	cost.CacheCreateCost *= mult
+	cost.CacheReadCost *= mult
+	cost.Ephemeral5mCost *= mult
+	cost.Ephemeral1hCost *= mult
+	cost.TotalCost *= mult
+	return cost
+}
+
 func (c *logCostCalculator) calculate(entry *ReqeustLog, u modelpricing.UsageSnapshot) modelpricing.CostBreakdown {
 	model := strings.TrimSpace(entry.Model)
-	if p, ok := c.custom[model]; ok {
+	mult, hasMult := c.lookupMultiplier(entry.Platform, entry.Provider)
+	if p, ok := c.lookupCustomPrice(model); ok {
 		// Quota custom prices are USD per million tokens in nano-USD units.
 		const unit = 1e15
 		cost := modelpricing.CostBreakdown{HasPricing: true}
@@ -102,12 +205,20 @@ func (c *logCostCalculator) calculate(entry *ReqeustLog, u modelpricing.UsageSna
 			return modelpricing.CostBreakdown{}
 		}
 		cost.TotalCost = cost.InputCost + cost.CacheReadCost + cost.OutputCost + cost.ReasoningCost
-		return cost
+		if c.pricing != nil {
+			if builtin := c.pricing.CalculateCost(model, u); builtin.HasPricing {
+				cost.OfficialCost = builtin.TotalCost
+			}
+		}
+		if cost.OfficialCost == 0 {
+			cost.OfficialCost = cost.TotalCost
+		}
+		return applyCostMultiplier(cost, mult, hasMult)
 	}
-	if c.deleted[model] || c.pricing == nil {
+	if c.isDeletedModel(model) || c.pricing == nil {
 		return modelpricing.CostBreakdown{}
 	}
-	return c.pricing.CalculateCost(model, u)
+	return applyCostMultiplier(c.pricing.CalculateCost(model, u), mult, hasMult)
 }
 
 func decorateLogCost(entry *ReqeustLog, cost modelpricing.CostBreakdown) {
@@ -120,6 +231,7 @@ func decorateLogCost(entry *ReqeustLog, cost modelpricing.CostBreakdown) {
 	entry.Ephemeral5mCost = cost.Ephemeral5mCost
 	entry.Ephemeral1hCost = cost.Ephemeral1hCost
 	entry.TotalCost = cost.TotalCost
+	entry.OfficialCost = cost.OfficialCost
 }
 
 // Price each request before aggregation: summing many short requests first can

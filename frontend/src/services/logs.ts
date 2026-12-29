@@ -30,6 +30,7 @@ export type RequestLog = {
   client_ip?: string
   created_at: string
   total_cost?: number
+  official_cost?: number
   input_cost?: number
   output_cost?: number
   cache_create_cost?: number
@@ -82,6 +83,7 @@ export type LogStats = {
   cache_create_tokens: number
   cache_read_tokens: number
   cost_total: number
+  official_cost_total?: number
   cost_input: number
   cost_output: number
   cost_cache_create: number
@@ -110,6 +112,7 @@ export type ProviderDailyStat = {
   cache_create_tokens: number
   cache_read_tokens: number
   cost_total: number
+  official_cost_total?: number
 }
 
 export const fetchProviderDailyStats = async (

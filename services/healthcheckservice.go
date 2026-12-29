@@ -1262,9 +1262,9 @@ func (hcs *HealthCheckService) CleanupOldRecords(daysToKeep int) (int64, error) 
 		return 0, fmt.Errorf("获取数据库连接失败: %w", err)
 	}
 
-	cutoff := time.Now().AddDate(0, 0, -daysToKeep)
+	cutoff := time.Now().AddDate(0, 0, -daysToKeep).Format("2006-01-02 15:04:05")
 
-	result, err := db.Exec(`DELETE FROM health_check_history WHERE checked_at < ?`, cutoff)
+	result, err := db.Exec(`DELETE FROM health_check_history WHERE substr(CAST(checked_at AS TEXT), 1, 19) < ?`, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("清理历史记录失败: %w", err)
 	}

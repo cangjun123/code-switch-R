@@ -54,8 +54,9 @@ type GeminiProvider struct {
 	// 渠道并发限制配置（与 Claude/Codex 供应商语义一致）
 	MaxConcurrency         int    `json:"maxConcurrency,omitempty"`
 	ConcurrencyOverflow    string `json:"concurrencyOverflow,omitempty"`
-	ConcurrencyWaitSeconds int    `json:"concurrencyWaitSeconds,omitempty"`
-	ConcurrencyGroup       string `json:"concurrencyGroup,omitempty"`
+	ConcurrencyWaitSeconds int      `json:"concurrencyWaitSeconds,omitempty"`
+	ConcurrencyGroup       string   `json:"concurrencyGroup,omitempty"`
+	CostMultiplier         *float64 `json:"costMultiplier,omitempty"`
 
 	// NumericID 稳定的数字 ID：可用性监控、连通性测试等按 int64 ID 寻址的功能使用。
 	// 首次加载/新增时自动分配（max+1），之后不变。
@@ -88,6 +89,7 @@ func (p *GeminiProvider) asProvider() Provider {
 		ConcurrencyOverflow:        p.ConcurrencyOverflow,
 		ConcurrencyWaitSeconds:     p.ConcurrencyWaitSeconds,
 		ConcurrencyGroup:           p.ConcurrencyGroup,
+		CostMultiplier:             p.CostMultiplier,
 		AvailabilityMonitorEnabled: p.AvailabilityMonitorEnabled,
 		ConnectivityAutoBlacklist:  p.ConnectivityAutoBlacklist,
 		AvailabilityConfig:         p.AvailabilityConfig,

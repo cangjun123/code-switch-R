@@ -50,6 +50,9 @@ type PricingEntry struct {
 	InputCostPerTokenAbove200k          float64 `json:"input_cost_per_token_above_200k_tokens"`
 	InputCostPerTokenAbove128k          float64 `json:"input_cost_per_token_above_128k_tokens"`
 	OutputCostPerTokenAbove200k         float64 `json:"output_cost_per_token_above_200k_tokens"`
+	LongContextThreshold                int     `json:"long_context_threshold,omitempty"`
+	LongContextInputMultiplier          float64 `json:"long_context_input_multiplier,omitempty"`
+	LongContextOutputMultiplier         float64 `json:"long_context_output_multiplier,omitempty"`
 	LiteLLMProvider                     string  `json:"litellm_provider"`
 	Mode                                string  `json:"mode"`
 }
@@ -58,18 +61,24 @@ type PricingEntry struct {
 // million tokens. Decimal strings avoid introducing floating-point values at
 // the quota accounting boundary.
 type KnownModelPrice struct {
-	Model           string
-	Input           string
-	CachedInput     string
-	Output          string
-	ReasoningOutput string
+	Model                       string
+	Input                       string
+	CachedInput                 string
+	Output                      string
+	ReasoningOutput             string
+	LongContextThreshold        int
+	LongContextInputMultiplier  float64
+	LongContextOutputMultiplier float64
 }
 
 type bundledOpenAIPrice struct {
-	Input           string `json:"input"`
-	CachedInput     string `json:"cachedInput"`
-	Output          string `json:"output"`
-	ReasoningOutput string `json:"reasoningOutput"`
+	Input                       string  `json:"input"`
+	CachedInput                 string  `json:"cachedInput"`
+	Output                      string  `json:"output"`
+	ReasoningOutput             string  `json:"reasoningOutput"`
+	LongContextThreshold        int     `json:"longContextThreshold,omitempty"`
+	LongContextInputMultiplier  float64 `json:"longContextInputMultiplier,omitempty"`
+	LongContextOutputMultiplier float64 `json:"longContextOutputMultiplier,omitempty"`
 }
 
 type bundledOpenAIPriceFile struct {
@@ -101,8 +110,14 @@ func loadKnownOpenAIModelPrices() {
 			reasoning = price.Output
 		}
 		openAIPrices = append(openAIPrices, KnownModelPrice{
-			Model: model, Input: price.Input, CachedInput: price.CachedInput,
-			Output: price.Output, ReasoningOutput: reasoning,
+			Model:                       model,
+			Input:                       price.Input,
+			CachedInput:                 price.CachedInput,
+			Output:                      price.Output,
+			ReasoningOutput:             reasoning,
+			LongContextThreshold:        price.LongContextThreshold,
+			LongContextInputMultiplier:  price.LongContextInputMultiplier,
+			LongContextOutputMultiplier: price.LongContextOutputMultiplier,
 		})
 	}
 	sort.Slice(openAIPrices, func(i, j int) bool { return openAIPrices[i].Model < openAIPrices[j].Model })
@@ -146,6 +161,7 @@ type CostBreakdown struct {
 	Ephemeral5mCost float64 `json:"ephemeral_5m_cost"`
 	Ephemeral1hCost float64 `json:"ephemeral_1h_cost"`
 	TotalCost       float64 `json:"total_cost"`
+	OfficialCost    float64 `json:"official_cost"`
 	HasPricing      bool    `json:"has_pricing"`
 	IsLongContext   bool    `json:"is_long_context"`
 }
@@ -202,8 +218,21 @@ func NewService() (*Service, error) {
 			}
 			rates[i] = rate / 1_000_000
 		}
-		pricing[price.Model] = &PricingEntry{InputCostPerToken: rates[0], CacheReadInputTokenCost: rates[1], OutputCostPerToken: rates[2], OutputCostPerReasoningToken: rates[3]}
+		pricing[price.Model] = &PricingEntry{
+			InputCostPerToken:           rates[0],
+			CacheReadInputTokenCost:     rates[1],
+			OutputCostPerToken:          rates[2],
+			OutputCostPerReasoningToken: rates[3],
+			LongContextThreshold:        price.LongContextThreshold,
+			LongContextInputMultiplier:  price.LongContextInputMultiplier,
+			LongContextOutputMultiplier: price.LongContextOutputMultiplier,
+		}
 		normalized[normalizeName(price.Model)] = price.Model
+	}
+	for model, entry := range buildSupplementalNonOpenAIPricing() {
+		item := entry
+		pricing[model] = &item
+		normalized[normalizeName(model)] = model
 	}
 	return &Service{
 		pricingMap:   pricing,
@@ -228,35 +257,59 @@ func (s *Service) CalculateCost(model string, usage UsageSnapshot) CostBreakdown
 		entry = &PricingEntry{}
 	}
 	inputRate, outputRate := entry.InputCostPerToken, entry.OutputCostPerToken
+	cacheReadRate := entry.CacheReadInputTokenCost
+	cacheCreateRate := entry.CacheCreationInputTokenCost
+	reasoningRate := entry.OutputCostPerReasoningToken
+	if reasoningRate == 0 {
+		reasoningRate = outputRate
+	}
 	totalInput := usage.InputTokens + usage.CacheReadTokens + usage.CacheCreateTokens
 	if useLong {
 		breakdown.IsLongContext = true
 		inputRate, outputRate = longTier.Input, longTier.Output
+		if entry.OutputCostPerReasoningToken == 0 {
+			reasoningRate = outputRate
+		}
+	} else if entry.LongContextThreshold > 0 && totalInput > entry.LongContextThreshold {
+		breakdown.IsLongContext = true
+		inMult := entry.LongContextInputMultiplier
+		if inMult <= 0 {
+			inMult = 1
+		}
+		outMult := entry.LongContextOutputMultiplier
+		if outMult <= 0 {
+			outMult = 1
+		}
+		inputRate *= inMult
+		cacheReadRate *= inMult
+		cacheCreateRate *= inMult
+		outputRate *= outMult
+		reasoningRate *= outMult
 	} else if totalInput > 200000 {
 		if entry.InputCostPerTokenAbove200k > 0 {
 			inputRate = entry.InputCostPerTokenAbove200k
 		}
 		if entry.OutputCostPerTokenAbove200k > 0 {
 			outputRate = entry.OutputCostPerTokenAbove200k
+			if entry.OutputCostPerReasoningToken == 0 {
+				reasoningRate = outputRate
+			}
 		}
 	} else if totalInput > 128000 && entry.InputCostPerTokenAbove128k > 0 {
 		inputRate = entry.InputCostPerTokenAbove128k
 	}
 	breakdown.InputCost = float64(usage.InputTokens) * inputRate
 	breakdown.OutputCost = float64(usage.OutputTokens) * outputRate
-	reasoningRate := entry.OutputCostPerReasoningToken
-	if reasoningRate == 0 {
-		reasoningRate = outputRate
-	}
 	breakdown.ReasoningCost = float64(usage.ReasoningTokens) * reasoningRate
 	cacheCreateTokens, cache1hTokens := resolveCacheTokens(usage)
-	cache5mCost := float64(cacheCreateTokens) * entry.CacheCreationInputTokenCost
+	cache5mCost := float64(cacheCreateTokens) * cacheCreateRate
 	cache1hCost := float64(cache1hTokens) * s.getEphemeral1hPricing(model)
 	breakdown.Ephemeral5mCost = cache5mCost
 	breakdown.Ephemeral1hCost = cache1hCost
 	breakdown.CacheCreateCost = cache5mCost + cache1hCost
-	breakdown.CacheReadCost = float64(usage.CacheReadTokens) * entry.CacheReadInputTokenCost
+	breakdown.CacheReadCost = float64(usage.CacheReadTokens) * cacheReadRate
 	breakdown.TotalCost = breakdown.InputCost + breakdown.OutputCost + breakdown.ReasoningCost + breakdown.CacheCreateCost + breakdown.CacheReadCost
+	breakdown.OfficialCost = breakdown.TotalCost
 	if breakdown.TotalCost > 0 {
 		breakdown.HasPricing = true
 	}
@@ -269,7 +322,7 @@ func ReasoningBaseModel(model string) (string, bool) {
 	i := strings.LastIndexByte(model, '-')
 	if i > 0 {
 		switch strings.ToLower(model[i+1:]) {
-		case "minimal", "low", "medium", "high", "xhigh":
+		case "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
 			return model[:i], true
 		}
 	}
@@ -322,12 +375,15 @@ func (s *Service) getPricing(model string) (*PricingEntry, bool) {
 
 func (s *Service) longContextTier(model string, usage UsageSnapshot) (LongContextPricing, bool) {
 	totalInput := usage.InputTokens + usage.CacheCreateTokens + usage.CacheReadTokens
-	if strings.Contains(strings.ToLower(model), "[1m]") && totalInput > 200000 && len(s.longContexts) > 0 {
-		if tier, ok := s.longContexts[model]; ok {
+	lower := strings.ToLower(strings.TrimSpace(model))
+	if strings.Contains(lower, "[1m]") && totalInput > 200000 && len(s.longContexts) > 0 {
+		if tier, ok := s.longContexts[lower]; ok {
 			return tier, true
 		}
-		for _, tier := range s.longContexts {
-			return tier, true
+		if strings.Contains(lower, "claude") {
+			for _, tier := range s.longContexts {
+				return tier, true
+			}
 		}
 	}
 	return LongContextPricing{}, false
@@ -435,5 +491,27 @@ func buildLongContextPricing() map[string]LongContextPricing {
 			Input:  0.000006,
 			Output: 0.0000225,
 		},
+	}
+}
+
+func buildSupplementalNonOpenAIPricing() map[string]PricingEntry {
+	perM := func(in, cached, out float64) PricingEntry {
+		return PricingEntry{
+			InputCostPerToken:           in / 1_000_000,
+			CacheReadInputTokenCost:     cached / 1_000_000,
+			CacheCreationInputTokenCost: in * 1.25 / 1_000_000,
+			OutputCostPerToken:          out / 1_000_000,
+			OutputCostPerReasoningToken: out / 1_000_000,
+		}
+	}
+	dsFlash := perM(0.14, 0.014, 0.28)
+	return map[string]PricingEntry{
+		"deepseek-v4.1-flash-1214": dsFlash,
+		"deepseek-v4.1-flash":      dsFlash,
+		"deepseek-v4-flash":        dsFlash,
+		"deepseek-flash":           dsFlash,
+		"kimi-k3":                  perM(0.60, 0.15, 2.50),
+		"gemini-3.8-flash":         perM(0.30, 0.03, 2.50),
+		"grok-4.6":                 perM(3.00, 0.75, 15.00),
 	}
 }

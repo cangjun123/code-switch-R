@@ -18,6 +18,7 @@ export interface GeminiProvider {
   concurrencyOverflow?: string
   concurrencyWaitSeconds?: number
   concurrencyGroup?: string
+  costMultiplier?: number
   envConfig?: Record<string, string | undefined>
   settingsConfig?: Record<string, any>
 }

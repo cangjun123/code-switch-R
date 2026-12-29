@@ -55,6 +55,7 @@ export type AutomationCard = {
   concurrencyOverflow?: string
   concurrencyWaitSeconds?: number
   concurrencyGroup?: string
+  costMultiplier?: number
   // 可用性高级配置：测试模型、端点和超时
   availabilityConfig?: {
     testModel?: string      // 测试用模型

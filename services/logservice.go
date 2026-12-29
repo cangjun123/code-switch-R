@@ -23,7 +23,8 @@ const (
 )
 
 type LogService struct {
-	pricing *modelpricing.Service
+	pricing   *modelpricing.Service
+	providers *ProviderService
 }
 
 func (ls *LogService) CostSince(start string, platform string, timeZone string) (float64, error) {
@@ -43,7 +44,7 @@ func NewLogService() *LogService {
 	if err != nil {
 		log.Printf("pricing service init failed: %v", err)
 	}
-	return &LogService{pricing: svc}
+	return &LogService{pricing: svc, providers: NewProviderService()}
 }
 
 func (ls *LogService) ListRequestLogs(platform string, provider string, limit int, timeZone string) ([]ReqeustLog, error) {
@@ -216,6 +217,7 @@ func (ls *LogService) StatsSince(platform string, timeZone string) (LogStats, er
 		stats.CostCacheCreate += cost.CacheCreateCost
 		stats.CostCacheRead += cost.CacheReadCost
 		stats.CostTotal += cost.TotalCost
+		stats.OfficialCostTotal += cost.OfficialCost
 	})
 	return stats, err
 }
@@ -246,6 +248,7 @@ func (ls *LogService) ProviderDailyStats(platform string, timeZone string) ([]Pr
 		stat.CacheCreateTokens += int64(u.CacheCreateTokens)
 		stat.CacheReadTokens += int64(u.CacheReadTokens)
 		stat.CostTotal += cost.TotalCost
+		stat.OfficialCostTotal += cost.OfficialCost
 		if !cost.HasPricing {
 			stat.UnpricedRequests++
 		}
@@ -355,9 +358,13 @@ func (ls *LogService) CleanupRequestLogs(retentionDays int) (RequestLogCleanupRe
 	if affected, err := res.RowsAffected(); err == nil {
 		result.DeletedRows = affected
 	}
+	if result.DeletedRows > 0 || fileSize(result.DatabasePath+"-wal") > 16*1024*1024 {
+		_, _ = db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+		_, _ = db.Exec(`PRAGMA optimize`)
+	}
 	result.DatabaseSizeBytes = fileSize(result.DatabasePath)
 	result.WALSizeBytes = fileSize(result.DatabasePath + "-wal")
-	result.ManualVacuumRecommended = result.DeletedRows > 0
+	result.ManualVacuumRecommended = result.DeletedRows > 0 && result.DatabaseSizeBytes > 128*1024*1024
 	return result, nil
 }
 
@@ -582,6 +589,7 @@ type LogStats struct {
 	CacheCreateTokens int64            `json:"cache_create_tokens"`
 	CacheReadTokens   int64            `json:"cache_read_tokens"`
 	CostTotal         float64          `json:"cost_total"`
+	OfficialCostTotal float64          `json:"official_cost_total"`
 	CostInput         float64          `json:"cost_input"`
 	CostOutput        float64          `json:"cost_output"`
 	CostCacheCreate   float64          `json:"cost_cache_create"`
@@ -602,6 +610,7 @@ type ProviderDailyStat struct {
 	CacheCreateTokens  int64   `json:"cache_create_tokens"`
 	CacheReadTokens    int64   `json:"cache_read_tokens"`
 	CostTotal          float64 `json:"cost_total"`
+	OfficialCostTotal  float64 `json:"official_cost_total"`
 }
 
 type RequestLogMaintenanceInfo struct {

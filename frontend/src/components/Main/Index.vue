@@ -652,6 +652,7 @@ interface GeminiProvider {
   concurrencyOverflow?: string
   concurrencyWaitSeconds?: number
   concurrencyGroup?: string
+  costMultiplier?: number
   numericId?: number // 后端分配的稳定数字 ID（可用性监控/连通性测试按此寻址）
   availabilityMonitorEnabled?: boolean
   connectivityAutoBlacklist?: boolean
@@ -700,6 +701,7 @@ const geminiToCard = (provider: GeminiProvider, index: number): AutomationCard =
   concurrencyOverflow: provider.concurrencyOverflow || '',
   concurrencyWaitSeconds: provider.concurrencyWaitSeconds || 0,
   concurrencyGroup: provider.concurrencyGroup || '',
+  costMultiplier: provider.costMultiplier,
   availabilityMonitorEnabled: !!provider.availabilityMonitorEnabled,
   connectivityAutoBlacklist: !!provider.connectivityAutoBlacklist,
   availabilityConfig: provider.availabilityConfig,
@@ -723,6 +725,7 @@ const cardToGemini = (card: AutomationCard, original: GeminiProvider): GeminiPro
   concurrencyOverflow: card.concurrencyOverflow || '',
   concurrencyWaitSeconds: card.concurrencyWaitSeconds || 0,
   concurrencyGroup: card.concurrencyGroup || '',
+  costMultiplier: card.costMultiplier,
   availabilityMonitorEnabled: !!card.availabilityMonitorEnabled,
   connectivityAutoBlacklist: !!card.connectivityAutoBlacklist,
   availabilityConfig: card.availabilityConfig,
@@ -824,6 +827,7 @@ const persistProviders = async (tabId: ProviderTab): Promise<{ ok: boolean; erro
             concurrencyOverflow: card.concurrencyOverflow || '',
             concurrencyWaitSeconds: card.concurrencyWaitSeconds || 0,
             concurrencyGroup: card.concurrencyGroup || '',
+            costMultiplier: card.costMultiplier,
             availabilityMonitorEnabled: !!card.availabilityMonitorEnabled,
             connectivityAutoBlacklist: !!card.connectivityAutoBlacklist,
             availabilityConfig: card.availabilityConfig,
@@ -1775,6 +1779,7 @@ type VendorForm = {
   concurrencyOverflow?: string
   concurrencyWaitSecondsText?: string
   concurrencyGroup?: string
+  costMultiplierText?: string
   availabilityConfig?: {
     testModel?: string
     testEndpoint?: string
@@ -1889,6 +1894,7 @@ const defaultFormValues = (platform?: string): VendorForm => ({
   concurrencyOverflow: 'wait',
   concurrencyWaitSecondsText: '',
   concurrencyGroup: '',
+  costMultiplierText: '',
   availabilityConfig: {
     testModel: '',
     testEndpoint: getDefaultEndpoint(platform || 'claude', 'auto', 'auto'),
@@ -2031,6 +2037,10 @@ const openEditModal = (card: AutomationCard) => {
     concurrencyWaitSecondsText:
       card.concurrencyWaitSeconds && card.concurrencyWaitSeconds > 0 ? String(card.concurrencyWaitSeconds) : '',
     concurrencyGroup: card.concurrencyGroup || '',
+    costMultiplierText:
+      typeof card.costMultiplier === 'number' && Number.isFinite(card.costMultiplier) && card.costMultiplier >= 0
+        ? String(card.costMultiplier)
+        : '',
     availabilityConfig: {
       testModel:
         card.availabilityConfig?.testModel || card.connectivityTestModel || '',
@@ -2201,6 +2211,12 @@ const submitModal = async (): Promise<boolean> => {
           : 'wait')
       : ''
   const concurrencyGroup = maxConcurrency > 0 ? (modalState.form.concurrencyGroup || '').trim() : ''
+  const rawCostMult = String(modalState.form.costMultiplierText ?? '').trim()
+  const parsedCostMult = rawCostMult === '' ? undefined : Number(rawCostMult)
+  const costMultiplier =
+    parsedCostMult !== undefined && Number.isFinite(parsedCostMult) && parsedCostMult >= 0
+      ? parsedCostMult
+      : undefined
 
   if (editingCard.value) {
     // 仅当 level 变化时才重新排序，避免破坏同级拖拽顺序
@@ -2238,6 +2254,7 @@ const submitModal = async (): Promise<boolean> => {
       concurrencyOverflow,
       concurrencyWaitSeconds,
       concurrencyGroup,
+      costMultiplier,
       availabilityConfig: {
         testModel: modalState.form.availabilityConfig?.testModel || '',
         testEndpoint:
@@ -2297,6 +2314,7 @@ const submitModal = async (): Promise<boolean> => {
       concurrencyOverflow,
       concurrencyWaitSeconds,
       concurrencyGroup,
+      costMultiplier,
       availabilityConfig: {
         testModel: modalState.form.availabilityConfig?.testModel || '',
         testEndpoint:
