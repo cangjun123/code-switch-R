@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/daodao97/xgo/xdb"
@@ -11,6 +12,7 @@ import (
 
 // BlacklistService 管理供应商黑名单
 type BlacklistService struct {
+	cooldownMu          sync.Mutex
 	settingsService     *SettingsService
 	notificationService *NotificationService
 	providerService     *ProviderService // 可选：用于查询 provider 的"永不拉黑"标志
@@ -525,6 +527,64 @@ func (bs *BlacklistService) QuarantineProvider(platform, providerName string, du
 		return false, fmt.Errorf("隔离渠道失败: %w", err)
 	}
 	log.Printf("[Blacklist] %s/%s 隔离 %d 分钟，原因=%s", platform, providerName, durationMinutes, reason)
+	return true, nil
+}
+
+// CooldownProvider 按上游明确返回的配额重置时间（如 usage_limit_reached / model_cooldown）精准休眠渠道，
+// 不递增等级惩罚，且不会缩短已有的更长隔离窗口。
+func (bs *BlacklistService) CooldownProvider(platform, providerName string, duration time.Duration, reason string) (bool, error) {
+	if bs == nil || bs.isNeverBlacklist(platform, providerName) {
+		log.Printf("[Blacklist] %s/%s 已设置永不拉黑，跳过配额休眠", platform, providerName)
+		return false, nil
+	}
+	if duration <= 0 {
+		return false, nil
+	}
+	const minCooldown = 15 * time.Second
+	const maxCooldown = 6 * time.Hour
+	if duration < minCooldown {
+		duration = minCooldown
+	} else if duration > maxCooldown {
+		duration = maxCooldown
+	}
+	bs.cooldownMu.Lock()
+	defer bs.cooldownMu.Unlock()
+
+	db, err := xdb.DB("default")
+	if err != nil {
+		return false, err
+	}
+	now := time.Now()
+	until := now.Add(duration)
+
+	var existingUntil sql.NullTime
+	err = db.QueryRow(`
+		SELECT blacklisted_until
+		FROM provider_blacklist
+		WHERE platform = ? AND provider_name = ?
+	`, platform, providerName).Scan(&existingUntil)
+	if err != nil && err != sql.ErrNoRows {
+		return false, fmt.Errorf("查询配额休眠状态失败: %w", err)
+	}
+	if existingUntil.Valid && existingUntil.Time.After(until) {
+		until = existingUntil.Time
+	}
+
+	_, err = db.Exec(`
+		INSERT INTO provider_blacklist (platform, provider_name, failure_count, blacklisted_at, blacklisted_until, last_failure_at, quarantined)
+		VALUES (?, ?, 0, ?, ?, ?, 1)
+		ON CONFLICT(platform, provider_name) DO UPDATE SET
+			failure_count = 0,
+			blacklisted_at = excluded.blacklisted_at,
+			blacklisted_until = excluded.blacklisted_until,
+			last_failure_at = excluded.last_failure_at,
+			quarantined = 1, auto_recovered = 0
+	`, platform, providerName, now, until, now)
+	if err != nil {
+		return false, fmt.Errorf("设置配额休眠失败: %w", err)
+	}
+	log.Printf("[Blacklist] %s/%s 按上游配额重置窗口精准休眠 %s（至 %s），原因=%s",
+		platform, providerName, duration.Round(time.Second), until.Format("2006-01-02 15:04:05"), reason)
 	return true, nil
 }
 

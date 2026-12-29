@@ -180,7 +180,7 @@ func newAppRuntime() (*appRuntime, error) {
 	}()
 
 	requestLogRetentionStopChan := make(chan struct{})
-	go startRequestLogRetentionWorker(logService, requestLogRetentionStopChan)
+	go startRequestLogRetentionWorker(logService, healthCheckService, requestLogRetentionStopChan)
 
 	go func() {
 		time.Sleep(3 * time.Second)
@@ -268,7 +268,7 @@ func (rt *appRuntime) shutdown() {
 	}
 }
 
-func startRequestLogRetentionWorker(logService *services.LogService, stop <-chan struct{}) {
+func startRequestLogRetentionWorker(logService *services.LogService, healthCheckService *services.HealthCheckService, stop <-chan struct{}) {
 	if logService == nil {
 		return
 	}
@@ -279,6 +279,13 @@ func startRequestLogRetentionWorker(logService *services.LogService, stop <-chan
 	for {
 		select {
 		case <-timer.C:
+			if healthCheckService != nil {
+				if deleted, err := healthCheckService.CleanupOldRecords(7); err != nil {
+					log.Printf("health_check_history 自动清理失败: %v", err)
+				} else if deleted > 0 {
+					log.Printf("health_check_history 自动清理完成: deleted=%d", deleted)
+				}
+			}
 			days, err := logService.GetRequestLogRetentionDays()
 			if err != nil {
 				log.Printf("读取 request_log 保留天数失败: %v", err)

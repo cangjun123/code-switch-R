@@ -24,6 +24,12 @@
       <button type="button" :title="t('components.logs.summary.costScope')" @click="openCostDetailModal">
         {{ zh ? '今日预估费用' : 'Est. cost today' }}
         <strong>{{ stats ? formatEstimatedCost(stats.cost_total, stats.total_requests, stats.unpriced_requests) : '—' }}</strong>
+        <small
+          v-if="stats && stats.official_cost_total !== undefined && Math.abs(stats.official_cost_total - stats.cost_total) >= 0.005"
+          class="metadata-secondary"
+        >
+          ({{ zh ? '官方折算' : 'Official' }} {{ formatCurrency(stats.official_cost_total) }})
+        </small>
         <small v-if="stats?.unpriced_requests">{{ t('components.logs.summary.unpriced', { count: stats.unpriced_requests }) }}</small>
       </button>
       <InfoTip :text="t('components.logs.summary.scope')" />
@@ -213,7 +219,16 @@
         <ul v-else class="cost-detail-list">
           <li v-for="item in costDetailModal.data" :key="item.provider" class="cost-detail-item">
             <span class="cost-detail-item__name">{{ item.provider }}</span>
-            <span class="cost-detail-item__value">{{ formatEstimatedCost(item.cost_total, item.total_requests, item.unpriced_requests) }}<small v-if="item.unpriced_requests" class="metadata-secondary"> · {{ t('components.logs.summary.unpriced', { count: item.unpriced_requests }) }}</small></span>
+            <span class="cost-detail-item__value">
+              {{ formatEstimatedCost(item.cost_total, item.total_requests, item.unpriced_requests) }}
+              <small
+                v-if="item.official_cost_total !== undefined && Math.abs(item.official_cost_total - item.cost_total) >= 0.005"
+                class="metadata-secondary"
+              >
+                · {{ zh ? '官方' : 'Official' }} {{ formatCurrency(item.official_cost_total) }}
+              </small>
+              <small v-if="item.unpriced_requests" class="metadata-secondary"> · {{ t('components.logs.summary.unpriced', { count: item.unpriced_requests }) }}</small>
+            </span>
           </li>
         </ul>
       </div>
@@ -337,7 +352,15 @@
             </div>
             <div class="log-detail-field" v-if="logDetailModal.item.has_pricing">
               <dt>{{ t('components.logs.tokenLabels.cost') }}</dt>
-              <dd>{{ formatCurrency(logDetailModal.item.total_cost) }}</dd>
+              <dd>
+                {{ formatCurrency(logDetailModal.item.total_cost) }}
+                <small
+                  v-if="logDetailModal.item.official_cost !== undefined && Math.abs((logDetailModal.item.official_cost || 0) - (logDetailModal.item.total_cost || 0)) >= 0.0005"
+                  class="metadata-secondary"
+                >
+                  ({{ zh ? '官方' : 'Official' }} {{ formatCurrency(logDetailModal.item.official_cost) }})
+                </small>
+              </dd>
             </div>
           </div>
         </div>

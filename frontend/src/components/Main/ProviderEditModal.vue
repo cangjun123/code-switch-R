@@ -41,6 +41,7 @@ export interface ProviderFormState {
   concurrencyOverflow?: string
   concurrencyWaitSecondsText?: string
   concurrencyGroup?: string
+  costMultiplierText?: string
   [key: string]: any
 }
 
@@ -232,6 +233,13 @@ const protocolSwitches = computed(() => {
             <select id="provider-level" :value="form.level || 1" @change="form.level = Number(($event.target as HTMLSelectElement).value)">
               <option v-for="level in 10" :key="level" :value="level">Level {{ level }} · {{ getLevelDescription(level) }}</option>
             </select>
+          </div>
+          <div class="form-field">
+            <span>
+              <label for="provider-costMultiplierText">{{ zh ? '实付计费倍率' : 'Cost multiplier' }}</label>
+              <InfoTip :text="zh ? '按官方价乘以该倍率统计实际开销：留空按 1.0 官方原价，自充包月号填 0，0.016 倍率中转站填 0.016' : 'Multiplies official API list price: blank = 1.0x, subscription = 0, discount relay = e.g. 0.016'" />
+            </span>
+            <BaseInput id="provider-costMultiplierText" v-model="form.costMultiplierText" type="number" step="any" min="0" :placeholder="zh ? '留空=1.0（订阅填 0，中转填如 0.016）' : 'Blank=1.0 (0 for sub, e.g. 0.016)'" />
           </div>
         </div>
         <div v-if="tabId !== 'gemini'" class="grid">

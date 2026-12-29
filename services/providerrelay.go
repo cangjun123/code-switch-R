@@ -193,8 +193,160 @@ func shouldSkipProviderRetry(err error) bool {
 	var capacityErr *codexProviderCapacityError
 	var subErr *codexModelSubstitutedError
 	var statusErr *upstreamHTTPStatusError
-	return errors.As(err, &capacityErr) || errors.As(err, &subErr) ||
-		(errors.As(err, &statusErr) && statusErr.status == http.StatusTooManyRequests)
+	if errors.As(err, &capacityErr) || errors.As(err, &subErr) {
+		return true
+	}
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	if isAccountConcurrencyLimitMessage(statusErr.message) {
+		return true
+	}
+	switch statusErr.status {
+	case http.StatusBadRequest,
+		http.StatusUnauthorized,
+		http.StatusPaymentRequired,
+		http.StatusForbidden,
+		http.StatusRequestEntityTooLarge,
+		http.StatusUnprocessableEntity,
+		http.StatusTooManyRequests:
+		return true
+	default:
+		return false
+	}
+}
+
+var codexAccountConcurrencyRetryDelay = 280 * time.Millisecond
+
+func isAccountConcurrencyLimitMessage(msg string) bool {
+	return msg != "" && strings.Contains(strings.ToLower(msg), "account concurrency limit reached")
+}
+
+func isAccountConcurrencyLimitError(err error) bool {
+	var statusErr *upstreamHTTPStatusError
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	return (statusErr.status == http.StatusServiceUnavailable || statusErr.status == http.StatusTooManyRequests) &&
+		isAccountConcurrencyLimitMessage(statusErr.message)
+}
+
+func isSessionOrClientTerminalError(err error) (int, string, bool) {
+	var statusErr *upstreamHTTPStatusError
+	if !errors.As(err, &statusErr) || strings.TrimSpace(statusErr.message) == "" {
+		return 0, "", false
+	}
+	lower := strings.ToLower(statusErr.message)
+	if statusErr.status == http.StatusForbidden || statusErr.status == http.StatusBadRequest {
+		for _, marker := range []string{
+			"当前会话被上游安全策略封锁",
+			"该会话已被网络安全策略屏蔽",
+			"this session is blocked",
+			"session has been blocked",
+			"blocked by safety policy",
+			"cybersecurity policy",
+		} {
+			if strings.Contains(lower, marker) {
+				return statusErr.status, statusErr.message, true
+			}
+		}
+	}
+	if statusErr.status == http.StatusBadRequest || statusErr.status == http.StatusRequestEntityTooLarge || statusErr.status == http.StatusUnprocessableEntity {
+		for _, marker := range []string{
+			"图片请求疑似被商家的内容审核拒绝",
+			"content_policy_violation",
+			"context_length_exceeded",
+			"maximum context length",
+			"string_above_max_length",
+		} {
+			if strings.Contains(lower, marker) {
+				return statusErr.status, statusErr.message, true
+			}
+		}
+	}
+	return 0, "", false
+}
+
+func writeUpstreamTerminalError(c *gin.Context, status int, rawBody string) {
+	trimmed := strings.TrimSpace(rawBody)
+	if gjson.Valid(trimmed) && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
+		c.Data(status, "application/json; charset=utf-8", []byte(trimmed))
+		return
+	}
+	c.JSON(status, gin.H{
+		"type":    "error",
+		"error":   map[string]string{"type": "invalid_request_error", "message": trimmed},
+		"message": trimmed,
+	})
+}
+
+func shouldRecordProviderFailure(err error) bool {
+	if isAccountConcurrencyLimitError(err) {
+		return false
+	}
+	if _, _, terminal := isSessionOrClientTerminalError(err); terminal {
+		return false
+	}
+	var statusErr *upstreamHTTPStatusError
+	if errors.As(err, &statusErr) {
+		switch statusErr.status {
+		case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
+			return false
+		}
+		lower := strings.ToLower(statusErr.message)
+		if (statusErr.status == http.StatusForbidden || statusErr.status == http.StatusPaymentRequired) &&
+			(strings.Contains(lower, "当前可用额度不足") || strings.Contains(lower, "余额不足") ||
+				strings.Contains(lower, "insufficient_quota") || strings.Contains(lower, "exceeded your monthly quota")) {
+			return false
+		}
+	}
+	return true
+}
+
+func extractUpstreamQuotaResetDuration(err error, now time.Time) (time.Duration, string, bool) {
+	var statusErr *upstreamHTTPStatusError
+	if !errors.As(err, &statusErr) || statusErr.status != http.StatusTooManyRequests {
+		return 0, "", false
+	}
+	raw := strings.TrimSpace(statusErr.message)
+	if !gjson.Valid(raw) {
+		return 0, "", false
+	}
+	code := strings.ToLower(strings.TrimSpace(gjson.Get(raw, "error.code").String()))
+	errType := strings.ToLower(strings.TrimSpace(gjson.Get(raw, "error.type").String()))
+	lowerRaw := strings.ToLower(raw)
+	// 仅在账号/全局额度池耗尽（usage_limit_reached）或 CPA 因 usage_limit_reached 进入冷却时休眠整个渠道，
+	// 避免单一子模型的普通短时限流误封禁该渠道上的其他可用模型。
+	isAccountQuotaExhausted := code == "usage_limit_reached" || errType == "usage_limit_reached" ||
+		(code == "model_cooldown" && strings.Contains(lowerRaw, "usage_limit_reached"))
+	if !isAccountQuotaExhausted {
+		return 0, "", false
+	}
+
+	var seconds int64
+	for _, path := range []string{"error.resets_in_seconds", "error.reset_seconds", "resets_in_seconds", "reset_seconds"} {
+		if v := gjson.Get(raw, path); v.Exists() && v.Int() > 0 {
+			seconds = v.Int()
+			break
+		}
+	}
+	if seconds <= 0 {
+		for _, path := range []string{"error.resets_at", "resets_at"} {
+			if v := gjson.Get(raw, path); v.Exists() && v.Int() > now.Unix() {
+				seconds = v.Int() - now.Unix()
+				break
+			}
+		}
+	}
+	if seconds <= 0 {
+		return 0, "", false
+	}
+	reason := code
+	if reason == "" {
+		reason = errType
+	}
+	// 附加 5 秒时钟偏移余量，避免在整点边界提前几百毫秒唤醒撞上最后一次 429
+	return time.Duration(seconds+5) * time.Second, fmt.Sprintf("%s (%ds)", reason, seconds), true
 }
 
 type codexProviderCapacityError struct {
@@ -1061,9 +1213,28 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 							return
 						}
 
-						// 记录失败次数（可能触发拉黑）
-						if err := prs.blacklistService.RecordFailure(kind, provider.Name); err != nil {
-							fmt.Printf("[ERROR] 记录失败到黑名单失败: %v\n", err)
+						// 单会话风控 / 明确客户端内容或上下文超限：不重试、不拉黑、不污染备用渠道，直接透传给客户端
+						if termStatus, termBody, terminal := isSessionOrClientTerminalError(err); terminal {
+							fmt.Printf("[INFO] 🛡️ 会话/请求级阻断 (%d)，不拉黑 Provider %s，直接返回客户端\n", termStatus, provider.Name)
+							writeUpstreamTerminalError(c, termStatus, termBody)
+							return
+						}
+
+						// 上游返回明确配额窗口耗尽倒计时（如 CPA model_cooldown / Plus usage_limit_reached）：一步精准休眠到重置时刻
+						if resetDur, reason, ok := extractUpstreamQuotaResetDuration(err, time.Now()); ok {
+							if _, qErr := prs.blacklistService.CooldownProvider(kind, provider.Name, resetDur, reason); qErr != nil {
+								fmt.Printf("[ERROR] 设置配额休眠失败: %v\n", qErr)
+							}
+							break
+						}
+
+						// 记录失败次数（仅渠道级故障计入，客户端参数/并发饱和/余额不足不误拉黑渠道）
+						if shouldRecordProviderFailure(err) {
+							if err := prs.blacklistService.RecordFailure(kind, provider.Name); err != nil {
+								fmt.Printf("[ERROR] 记录失败到黑名单失败: %v\n", err)
+							}
+						} else {
+							fmt.Printf("[INFO] ⏭️ Provider %s 非故障类响应，跳过黑名单计数并切换渠道\n", provider.Name)
 						}
 
 						if shouldSkipProviderRetry(err) {
@@ -1234,8 +1405,20 @@ func (prs *ProviderRelayService) proxyHandler(kind string, endpoint string) gin.
 				if errors.Is(err, errClientAbort) {
 					fmt.Printf("[INFO] 客户端中断，停止后续降级: %s\n", provider.Name)
 					return
-				} else if err := prs.blacklistService.RecordFailure(kind, provider.Name); err != nil {
-					fmt.Printf("[ERROR] 记录失败到黑名单失败: %v\n", err)
+				}
+				if termStatus, termBody, terminal := isSessionOrClientTerminalError(err); terminal {
+					fmt.Printf("[INFO] 🛡️ 会话/请求级阻断 (%d)，不拉黑 Provider %s，直接返回客户端\n", termStatus, provider.Name)
+					writeUpstreamTerminalError(c, termStatus, termBody)
+					return
+				}
+				if resetDur, reason, ok := extractUpstreamQuotaResetDuration(err, time.Now()); ok {
+					if _, qErr := prs.blacklistService.CooldownProvider(kind, provider.Name, resetDur, reason); qErr != nil {
+						fmt.Printf("[ERROR] 设置配额休眠失败: %v\n", qErr)
+					}
+				} else if shouldRecordProviderFailure(err) {
+					if err := prs.blacklistService.RecordFailure(kind, provider.Name); err != nil {
+						fmt.Printf("[ERROR] 记录失败到黑名单失败: %v\n", err)
+					}
 				}
 
 				// 发送切换通知：检查是否有下一个可用的 provider
@@ -2125,6 +2308,21 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithCapacityPreflight(
 	// 每次上游发送都先检查容量与模型，避免历史或 namespace 兼容逻辑在同一渠道重发。
 	post := func(headers map[string]string, body []byte) (*xrequest.Response, error) {
 		resp, err := prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
+		if err == nil && resp != nil &&
+			(resp.StatusCode() == http.StatusServiceUnavailable || resp.StatusCode() == http.StatusTooManyRequests) &&
+			isAccountConcurrencyLimitMessage(resp.String()) && codexAccountConcurrencyRetryDelay > 0 {
+			select {
+			case <-ctx.Done():
+				return resp, ctx.Err()
+			case <-time.After(codexAccountConcurrencyRetryDelay):
+			}
+			if resp.RawResponse != nil && resp.RawResponse.Body != nil {
+				_ = resp.RawResponse.Body.Close()
+			}
+			fmt.Printf("[Concurrency] 🔄 Provider %s 上游连接释放竞态 (account concurrency limit reached)，延迟 %s 后微重试 1 次\n",
+				providerName, codexAccountConcurrencyRetryDelay)
+			resp, err = prs.postCodexResponsesRequest(ctx, targetURL, query, headers, body, providerName)
+		}
 		if err != nil || resp == nil {
 			return resp, err
 		}
@@ -2220,6 +2418,67 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithHistoryFallback(
 	)
 }
 
+func mergeCodexHistorySanitizePlans(base, extra *codexProviderHistorySanitizePlan) *codexProviderHistorySanitizePlan {
+	if base == nil {
+		return extra
+	}
+	if extra == nil {
+		return base
+	}
+	merged := &codexProviderHistorySanitizePlan{
+		removedItemIDs:      make(map[string]struct{}, len(base.removedItemIDs)+len(extra.removedItemIDs)),
+		removedItemHashes:   make(map[[32]byte]struct{}, len(base.removedItemHashes)+len(extra.removedItemHashes)),
+		removedContentParts: make(map[[32]byte]struct{}, len(base.removedContentParts)+len(extra.removedContentParts)),
+		removedOutputParts:  make(map[[32]byte]struct{}, len(base.removedOutputParts)+len(extra.removedOutputParts)),
+		strippedItemIDs:     make(map[string]struct{}, len(base.strippedItemIDs)+len(extra.strippedItemIDs)),
+		strippedEncrypted:   make(map[[32]byte]struct{}, len(base.strippedEncrypted)+len(extra.strippedEncrypted)),
+		topLevelRefs:        make(map[string][32]byte, len(base.topLevelRefs)+len(extra.topLevelRefs)),
+	}
+	for k, v := range base.removedItemIDs {
+		merged.removedItemIDs[k] = v
+	}
+	for k, v := range extra.removedItemIDs {
+		merged.removedItemIDs[k] = v
+	}
+	for k, v := range base.removedItemHashes {
+		merged.removedItemHashes[k] = v
+	}
+	for k, v := range extra.removedItemHashes {
+		merged.removedItemHashes[k] = v
+	}
+	for k, v := range base.removedContentParts {
+		merged.removedContentParts[k] = v
+	}
+	for k, v := range extra.removedContentParts {
+		merged.removedContentParts[k] = v
+	}
+	for k, v := range base.removedOutputParts {
+		merged.removedOutputParts[k] = v
+	}
+	for k, v := range extra.removedOutputParts {
+		merged.removedOutputParts[k] = v
+	}
+	for k, v := range base.strippedItemIDs {
+		merged.strippedItemIDs[k] = v
+	}
+	for k, v := range extra.strippedItemIDs {
+		merged.strippedItemIDs[k] = v
+	}
+	for k, v := range base.strippedEncrypted {
+		merged.strippedEncrypted[k] = v
+	}
+	for k, v := range extra.strippedEncrypted {
+		merged.strippedEncrypted[k] = v
+	}
+	for k, v := range base.topLevelRefs {
+		merged.topLevelRefs[k] = v
+	}
+	for k, v := range extra.topLevelRefs {
+		merged.topLevelRefs[k] = v
+	}
+	return merged
+}
+
 func (prs *ProviderRelayService) postCodexResponsesRequestWithProviderHistoryFallback(
 	ctx context.Context,
 	post codexPreflightPost,
@@ -2229,9 +2488,64 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithProviderHistoryFal
 	providerName string,
 	attempt *codexHistoryAttempt,
 ) (*xrequest.Response, error) {
-	if attempt != nil && (attempt.preSanitized || !attempt.inspectEmpty) {
+	// 仅跨供应商完整切换（cutoverPlan != nil）已对整份请求体执行过全量去密文，无需再做同源换号重放。
+	// 若只是命中了历史缓存（cachedPlan），后续轮次仍可能携带新子账号生成的 encrypted_content，需允许第 2..N 次换号自愈。
+	if attempt != nil && attempt.preSanitized && attempt.cutoverPlan != nil {
 		return post(headers, body)
 	}
+
+	cacheKey := codexHistorySanitizeCacheKey(providerName, body)
+	var existingCachedPlan *codexProviderHistorySanitizePlan
+	if cachedPlan, ok := prs.cachedCodexHistorySanitizePlan(cacheKey); ok {
+		existingCachedPlan = cachedPlan
+		if attempt == nil || !attempt.preSanitized {
+			cachedBody, cachedStats, cachedErr := sanitizeCodexProviderBoundHistoryWithPlan(body, cachedPlan)
+			if cachedErr != nil {
+				fmt.Printf("[WARN] Provider %s Codex 已缓存历史清理失败，继续检查原响应: %v\n", providerName, cachedErr)
+			} else if cachedStats.Total() > 0 {
+				body = cachedBody
+				sanitizedHeaders, removedHeaders := sanitizeCodexProviderBoundHeaders(headers)
+				headers = sanitizedHeaders
+				logCodexHistorySanitize(providerName, "cached", "", cachedStats, removedHeaders)
+			}
+		}
+	}
+
+	// 同属主续传热路径（!attempt.inspectEmpty）：99.9% 的请求无需预先反序列化完整 JSON，
+	// 仅在中转号池内部切号触发 4xx 加密思维链不兼容报错时按需懒构建清理计划并无感重放 1 次。
+	if attempt != nil && !attempt.inspectEmpty {
+		resp, err := post(headers, body)
+		if err != nil || resp == nil {
+			return resp, err
+		}
+		status := resp.StatusCode()
+		if status < http.StatusBadRequest || status >= http.StatusInternalServerError || status == http.StatusTooManyRequests {
+			return resp, nil
+		}
+		retry, reason, inspectErr := codexErrorResponseNeedsProviderHistoryFallback(resp)
+		if inspectErr != nil || !retry {
+			return resp, inspectErr
+		}
+		lazyPlan, planErr := buildCodexProviderHistorySanitizePlan(body)
+		if planErr != nil {
+			return resp, nil
+		}
+		lazyBody, lazyStats, sanErr := sanitizeCodexProviderBoundHistoryWithPlan(body, lazyPlan)
+		if sanErr != nil || lazyStats.Total() == 0 {
+			return resp, nil
+		}
+		if resp.RawResponse != nil && resp.RawResponse.Body != nil {
+			_ = resp.RawResponse.Body.Close()
+		}
+		sanitizedHeaders, removedHeaders := sanitizeCodexProviderBoundHeaders(headers)
+		logCodexHistorySanitize(providerName, "retry_same_provider_rotation", reason, lazyStats, removedHeaders)
+		replayResp, replayErr := post(sanitizedHeaders, lazyBody)
+		if replayErr == nil && replayResp != nil && replayResp.StatusCode() >= http.StatusOK && replayResp.StatusCode() < http.StatusMultipleChoices {
+			prs.rememberCodexHistorySanitize(cacheKey, mergeCodexHistorySanitizePlans(existingCachedPlan, lazyPlan))
+		}
+		return replayResp, replayErr
+	}
+
 	currentPlan, sanitizeErr := buildCodexProviderHistorySanitizePlan(body)
 	if sanitizeErr != nil {
 		fmt.Printf("[WARN] Provider %s Codex 跨供应商历史检查失败，继续使用原请求: %v\n", providerName, sanitizeErr)
@@ -2244,20 +2558,6 @@ func (prs *ProviderRelayService) postCodexResponsesRequestWithProviderHistoryFal
 	}
 	if stats.Total() == 0 {
 		return post(headers, body)
-	}
-
-	cacheKey := codexHistorySanitizeCacheKey(providerName, body)
-	if attempt == nil || !attempt.preSanitized {
-		if cachedPlan, ok := prs.cachedCodexHistorySanitizePlan(cacheKey); ok {
-			cachedBody, cachedStats, cachedErr := sanitizeCodexProviderBoundHistoryWithPlan(body, cachedPlan)
-			if cachedErr != nil {
-				fmt.Printf("[WARN] Provider %s Codex 已缓存历史清理失败，继续检查原响应: %v\n", providerName, cachedErr)
-			} else if cachedStats.Total() > 0 {
-				sanitizedHeaders, removedHeaders := sanitizeCodexProviderBoundHeaders(headers)
-				logCodexHistorySanitize(providerName, "cached", "", cachedStats, removedHeaders)
-				return post(sanitizedHeaders, cachedBody)
-			}
-		}
 	}
 
 	resp, err := post(headers, body)
@@ -2718,7 +3018,21 @@ func codexPayloadContainsEncryptedHistoryError(body []byte) bool {
 	if !strings.Contains(lower, "encrypted") {
 		return false
 	}
-	return strings.Contains(lower, "decrypt") || strings.Contains(lower, "decoded") || strings.Contains(lower, "decode")
+	if strings.Contains(lower, "decrypt") ||
+		strings.Contains(lower, "decoded") ||
+		strings.Contains(lower, "decode") ||
+		strings.Contains(lower, "encrypted content error") ||
+		strings.Contains(lower, "invalid_encrypted_content") {
+		return true
+	}
+	if strings.Contains(lower, "encrypted_content") {
+		for _, kw := range []string{"invalid", "error", "corrupt", "mismatch", "failed", "unable"} {
+			if strings.Contains(lower, kw) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func sanitizeCodexProviderBoundHeaders(headers map[string]string) (map[string]string, int) {
@@ -3814,6 +4128,7 @@ type ReqeustLog struct {
 	Ephemeral5mCost float64 `json:"ephemeral_5m_cost"`
 	Ephemeral1hCost float64 `json:"ephemeral_1h_cost"`
 	TotalCost       float64 `json:"total_cost"`
+	OfficialCost    float64 `json:"official_cost"`
 	HasPricing      bool    `json:"has_pricing"`
 	Status          string  `json:"status,omitempty"`
 	ActiveRequestID int64   `json:"-"`

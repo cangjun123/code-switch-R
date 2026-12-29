@@ -332,6 +332,8 @@ func (prs *ProviderRelayService) getConcurrencyLimiter() *ProviderConcurrencyLim
 	return prs.concurrencyLimiter.Load()
 }
 
+var cpaConcurrencyReleaseHold = 180 * time.Millisecond
+
 func (prs *ProviderRelayService) forwardRequestWithConcurrency(
 	c *gin.Context,
 	kind string,
@@ -348,7 +350,13 @@ func (prs *ProviderRelayService) forwardRequestWithConcurrency(
 		if err != nil {
 			return false, err
 		}
-		defer release()
+		if isCLIProxyAPIProvider(provider, provider.APIURL) && cpaConcurrencyReleaseHold > 0 {
+			defer func() {
+				time.AfterFunc(cpaConcurrencyReleaseHold, release)
+			}()
+		} else {
+			defer release()
+		}
 	}
 	return prs.forwardRequest(c, kind, provider, endpoint, query, clientHeaders, bodyBytes, isStream, model)
 }
